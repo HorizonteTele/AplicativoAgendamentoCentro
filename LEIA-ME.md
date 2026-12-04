@@ -4,81 +4,83 @@ Site: https://horizontetele.github.io/AplicativoAgendamentoCentro/
 
 | Arquivo | O que é |
 |---|---|
-| `index.html` | Estrutura das telas |
-| `app.css` | Visual (celular primeiro, tema claro e escuro) |
-| `app.js` | Funcionamento (login, lançamentos, agenda, painel, gerência) |
-| `apps-script/Seguranca.gs` | Camada de segurança para colar no Apps Script da planilha |
+| `index.html`, `app.css`, `app.js` | O site (telas, visual e funcionamento) |
+| `apps-script/Codigo.gs` | O código do Apps Script, para colar no editor do Google |
 
 ---
 
-## ⚠️ Antes de publicar: instale o Seguranca.gs (uns 10 minutos)
+## 🛠️ Como atualizar o Apps Script (10 minutos)
 
-O site novo **só funciona** depois que o Apps Script tiver a camada de segurança.
-Sem ela, a tela de login avisa: *"O servidor ainda não tem a camada de segurança"*.
+> **Ordem importante:** primeiro o Apps Script, depois o site. O site novo não funciona com o script antigo.
 
-1. Abra a planilha → **Extensões → Apps Script**.
-2. No arquivo atual (normalmente `Código.gs`), **renomeie** as duas funções:
-   - `function doGet(e)` → `function doGetOriginal(e)`
-   - `function doPost(e)` → `function doPostOriginal(e)`
+### Passo 1: guarde uma cópia do código atual (segurança)
+No Apps Script, aperte **Ctrl+A** e **Ctrl+C** e cole num bloco de notas. Se algo der errado, é só colar de volta.
 
-   Não mude mais nada nesse arquivo.
-3. Clique em **＋ → Script**, dê o nome `Seguranca` e cole todo o conteúdo de `apps-script/Seguranca.gs`.
-4. Em `PINS_INICIAIS`, escreva os PINs **novos** (mínimo 4 caracteres) da RAIANE, do WELKER e, se quiser, da ALANA.
-   **Não use as senhas antigas.** Elas ficaram públicas no GitHub.
-5. No topo do editor, escolha a função **`configurarSeguranca`** e clique em **Executar**.
-   Autorize se o Google pedir. O registro deve mostrar *"PINs definidos para: RAIANE, WELKER, ALANA"*.
-6. **Apague os PINs** de `PINS_INICIAIS` (deixe `''`) e salve. Eles já ficaram guardados com criptografia nas Propriedades do script.
-7. **Implantar → Gerenciar implantações → ✏️ (editar) → Versão: "Nova versão" → Implantar.**
-   Assim a URL `/exec` continua a mesma e o site não precisa ser alterado.
+### Passo 2: troque o código
+1. Abra `apps-script/Codigo.gs` aqui no GitHub e clique no botão **Copy raw file** (ícone de copiar).
+2. No Apps Script, apague todo o código (**Ctrl+A** e **Delete**), cole o novo (**Ctrl+V**) e salve (**Ctrl+S**).
 
-> Se aparecer "Erro no servidor: doGetOriginal is not defined", o passo 2 não foi feito.
+### Passo 3: preencha 2 coisas no topo do código
+- **`PLANILHA_ID`**: troque `COLE_AQUI_O_ID_DA_PLANILHA` pelo ID da planilha, que é o trecho entre `/d/` e `/edit` no link dela.
+- **`PINS_INICIAIS`**: escreva um PIN novo para RAIANE e WELKER (e ALANA, se quiser), com no mínimo 4 caracteres. Exemplo: `RAIANE: 'sol2026',`
 
-### Configurações (no topo do Seguranca.gs)
+  ⚠️ **Não use as senhas antigas.** Elas ficaram públicas no GitHub.
+
+### Passo 4: ative a segurança
+1. No topo do editor tem um menu com nomes de funções. Escolha **`configurarSeguranca`**.
+2. Clique em **▶ Executar**.
+3. Na primeira vez, o Google pede autorização: **Revisar permissões → sua conta → Avançado → Acessar (não seguro) → Permitir**.
+   É normal: o script é seu.
+4. Embaixo deve aparecer: `✅ Planilha OK. PINs definidos agora para: RAIANE, WELKER...`
+
+### Passo 5: apague os PINs do código
+Volte em `PINS_INICIAIS`, apague os PINs (deixe `''`) e salve. Eles já ficaram guardados com segurança no Google.
+
+### Passo 6: publique a nova versão
+**Implantar → Gerenciar implantações → ✏️ (lápis) → Versão: "Nova versão" → Implantar.**
+
+O link `/exec` continua o mesmo.
+
+### Passo 7: publique o site
+Depois de tudo isso, avise quem cuida do GitHub para mesclar a atualização do site no `main`.
+
+---
+
+## 👥 O que muda para a equipe
+
+| Antes | Depois |
+|---|---|
+| Escolhia o nome e pronto | Escolhe o nome; quem tem PIN digita o PIN |
+| As senhas ficavam visíveis no código do site | Os PINs ficam guardados no Google, criptografados |
+| Qualquer um podia ver e mexer em tudo | O operador vê e altera só os próprios agendamentos |
+| Às vezes "salvava" sem salvar | Se der erro, aparece o aviso |
+| Lançamentos duplicados quando a internet falhava | Não duplica mais |
+| Mudar a data para outro mês fazia o agendamento "sumir" | Ele vai para a aba do mês certo |
+
+- **Gerência (RAIANE e WELKER):** entra sempre com PIN. Em **Gerência → Equipe → 🔑**, cria ou remove o PIN de qualquer operador.
+- **Operador:** pode criar ou trocar o próprio PIN em **Painel → Trocar PIN**.
+- **PIN errado:** depois de 5 tentativas, o login fica bloqueado por 15 minutos.
+- **Duração do login:** 12 horas. Depois disso, é só entrar de novo.
+
+## 🆘 Problemas comuns
+
+| Mensagem | O que fazer |
+|---|---|
+| "O servidor ainda não tem a camada de segurança" | Faltou o Passo 6 (Nova versão) |
+| "Cole o ID da planilha…" | Faltou o `PLANILHA_ID` (Passo 3) |
+| "A gerência precisa de PIN" | Rode `configurarSeguranca` com o PIN preenchido (Passos 3 e 4) |
+| "Muitas tentativas erradas" | Aguarde 15 minutos |
+| Celular perdido | No editor, rode **`encerrarTodasAsSessoes`**: todo mundo precisa entrar de novo |
+
+## Configurações (topo do Codigo.gs)
 
 | Opção | Padrão | Efeito |
 |---|---|---|
-| `EXIGIR_PIN_TODOS` | `false` | `true` = todo operador precisa de PIN. `false` = só a gerência e quem já cadastrou PIN. |
-| `ADMINS` | `RAIANE, WELKER` | Quem vê a aba **Gerência**, vê a equipe toda e gerencia operadores e PINs. |
-| `SESSAO_HORAS` | `12` | Por quanto tempo o login vale. |
-
-Funções para rodar pelo editor quando precisar:
-- `encerrarTodasAsSessoes`: desconecta todo mundo, por exemplo se um celular for perdido.
-- `listarUsuariosComPin`: mostra quem tem PIN (os PINs em si não aparecem).
-
----
-
-## Como funciona o acesso
-
-- **Gerência** (RAIANE, WELKER) entra sempre com PIN. Na aba **Gerência → Equipe → 🔑**, define ou remove o PIN de qualquer operador.
-- **Operador** entra escolhendo o nome. Se tiver PIN, digita o PIN.
-  - Cada um pode criar ou trocar o próprio PIN em **Painel → Trocar PIN**.
-  - O operador só vê e lança os **próprios** agendamentos. O servidor garante isso, não só a tela.
-- Depois de 5 PINs errados, o login fica bloqueado por 15 minutos.
-
-## O que mudou em relação à versão antiga
-
-**Segurança**
-- As senhas saíram do código. Antes, qualquer pessoa podia vê-las no GitHub e virar "supervisor" mudando o navegador.
-- O login agora é conferido no servidor, com sessão assinada que expira.
-- Sem login, a planilha não aceita leitura nem gravação.
-- Textos vindos da planilha não conseguem mais rodar código na página (proteção contra XSS).
-- Campos que começam com `=`, `+` ou `@` não viram fórmula na planilha.
-- Política de segurança (CSP): a página só carrega arquivos próprios, sem bibliotecas de terceiros.
-
-**Falhas corrigidas**
-- Lançamentos que "pareciam salvos" mas não iam para a planilha: o modo `no-cors` escondia os erros.
-- Lançamento duplicado quando a internet oscilava: agora cada envio tem um código único.
-- Duas pessoas gravando ao mesmo tempo: as gravações agora passam por uma trava.
-- Erro ao abrir agendamentos sem aba identificada; botões com ID repetido; modo "Colar texto" que não abria.
-- Painel da gerência lento: agora faz 1 consulta por período, e não 1 por operador por dia.
-
-**Layout**
-- Feito para celular: menu fixo embaixo, botões grandes e janelas que sobem de baixo.
-- Tema claro e escuro (botão 🌙/☀️ no topo).
-- Marca **Impacto Jovem** em todo o site e nas mensagens de WhatsApp.
-- Arquivo 40% menor e sem bibliotecas externas, então abre mais rápido no 4G.
+| `EXIGIR_PIN_TODOS` | `false` | `true` = todo operador precisa de PIN |
+| `ADMINS` | `RAIANE, WELKER` | Quem é gerência |
+| `SESSAO_HORAS` | `12` | Por quanto tempo o login vale |
 
 ## Observações
-
-- As **metas** e as **fotos** dos operadores ficam salvas no aparelho de quem configurou (não vão para a planilha).
+- A planilha continua igual: mesmas abas (`DEZEMBRO-2026`, `OPERADORES`, `LANÇAMENTOS_BRUTOS`, `EM BRANCO`) e mesmas colunas.
+- As metas e as fotos dos operadores ficam salvas no aparelho de quem configurou.
 - Os rascunhos do modo **Completo** ficam no aparelho por 24 horas.

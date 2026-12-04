@@ -810,6 +810,8 @@ function submitMensagem(ev) {
 /* ------------------------------------------------------------------ */
 /* Agenda                                                              */
 /* ------------------------------------------------------------------ */
+/** A planilha grava "Local: Centro"; o app usa só "Centro". */
+const localOf = item => str(item && item.local).replace(/^local:\s*/i, '');
 const statusInfo = v => STATUS.find(s => s.v === str(v)) || { v: str(v), label: str(v) || 'Pendente', tone: 'gray' };
 const loadingBox = txt => el('div', { class: 'loading' }, icon('refresh', 'spin'), el('div', { class: 'small mt-8', text: txt || 'Carregando…' }));
 
@@ -872,7 +874,7 @@ function appointmentCard(item) {
       el('div', { class: 'appt-meta' },
         el('span', { text: 'Resp: ' + (str(item.responsavel) || '—') }),
         tel ? el('a', { href: 'tel:+' + tel, text: fmtPhone(tel) }) : null,
-        item.local ? el('span', { text: str(item.local) }) : null),
+        localOf(item) ? el('span', { text: localOf(item) }) : null),
       el('div', { class: 'appt-actions' },
         sel,
         el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Editar', onclick: () => openEdit(item) }, icon('edit')),
@@ -885,7 +887,7 @@ async function changeStatus(item, sel, card) {
   if (!item.rowId || !item.sheetName) { sel.value = old; return toast('Registro sem identificação de linha.', 'error'); }
   sel.disabled = true;
   try {
-    await must(api.post({ action: 'updateStatus', rowId: str(item.rowId), sheetName: str(item.sheetName), newStatus: novo }));
+    await must(api.post({ action: 'updateStatus', rowId: str(item.rowId), sheetName: str(item.sheetName), codigo: str(item.codigo), newStatus: novo }));
     item.situacao = novo;
     card.className = `card appt s-${statusInfo(novo).tone}`;
     toast('Status atualizado.', 'success');
@@ -910,7 +912,7 @@ function openEdit(item) {
   byId('e-hora').value = normTime(item.horario);
   byId('e-tel-resp').value = str(item.telefone_resp);
   byId('e-tel-jovem').value = str(item.telefone_jovem);
-  byId('e-local').value = UNIDADES[str(item.local)] ? str(item.local) : 'Centro';
+  byId('e-local').value = UNIDADES[localOf(item)] ? localOf(item) : 'Centro';
   $$('#edit-form .invalid').forEach(i => i.classList.remove('invalid'));
   byId('dlg-edit').showModal();
 }
@@ -927,17 +929,18 @@ async function saveEdit(ev) {
   if (!markInvalid(byId('e-tel-resp'), telR && !isPhone(telR))) return toast('Telefone do responsável inválido.', 'warning');
   if (!markInvalid(byId('e-tel-jovem'), telJ && !isPhone(telJ))) return toast('Telefone do jovem inválido.', 'warning');
   const payload = {
-    action: 'updateAppointment', rowId: str(item.rowId), sheetName: str(item.sheetName),
+    action: 'updateAppointment', rowId: str(item.rowId), sheetName: str(item.sheetName), codigo: str(item.codigo),
     jovem, responsavel: cleanName(byId('e-resp').value), data, horario: hora,
     telefone_resp: telR, telefone_jovem: telJ, local: byId('e-local').value
   };
   const btn = byId('e-save');
   busy(btn, true, 'Salvando…');
   try {
-    await must(api.post(payload));
+    const j = await must(api.post(payload));
+    if (j.data && j.data.sheetName) { item.sheetName = j.data.sheetName; item.rowId = j.data.rowId; }
     Object.assign(item, { jovem: payload.jovem, responsavel: payload.responsavel, data, horario: hora, telefone_resp: telR, telefone_jovem: telJ, local: payload.local });
     byId('dlg-edit').close();
-    toast('Agendamento atualizado.', 'success');
+    toast(j.message || 'Agendamento atualizado.', 'success');
     if (brToISO(data) !== toISO(S.agenda.date)) S.agenda.items = S.agenda.items.filter(x => x !== item);
     renderAgenda();
   } catch (e) { toast(e.message, 'error'); }
@@ -1165,7 +1168,7 @@ function exportCSV() {
   if (!S.admin.data.length) return toast('Sem dados para exportar.', 'warning');
   const cols = [['data', 'Data'], ['horario', 'Horário'], ['operador', 'Operador'], ['jovem', 'Jovem'], ['responsavel', 'Responsável'], ['telefone_resp', 'Tel. responsável'], ['telefone_jovem', 'Tel. jovem'], ['local', 'Unidade'], ['situacao', 'Status']];
   const cell = v => { let s = str(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
-  const lines = [cols.map(c => cell(c[1])).join(';')].concat(S.admin.data.map(a => cols.map(([k]) => cell(k === 'data' ? anyToBR(a[k]) : a[k])).join(';')));
+  const lines = [cols.map(c => cell(c[1])).join(';')].concat(S.admin.data.map(a => cols.map(([k]) => cell(k === 'data' ? anyToBR(a[k]) : k === 'local' ? localOf(a) : a[k])).join(';')));
   const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = el('a', { href: url, download: `agendamentos_centro_${toISO(new Date())}.csv` });

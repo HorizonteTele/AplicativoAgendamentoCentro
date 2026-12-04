@@ -1,0 +1,1419 @@
+/* =========================================================================
+   Impacto Jovem · Agendador Centro — app.js
+   - Sem senhas no código: login validado no Apps Script (Seguranca.gs)
+   - Todo texto vindo da planilha é inserido com textContent (sem XSS)
+   ========================================================================= */
+(() => {
+'use strict';
+
+/* ------------------------------------------------------------------ */
+/* Configuração                                                        */
+/* ------------------------------------------------------------------ */
+const CONFIG = {
+  SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbzWNLTiRrsQ2ViW1amUtY5krKjVJ6L9gMCnD1Cjrm2M_EzfMZKEbzJxEu8g7GCYoq-S/exec',
+  UNIDADE: 'Centro',
+  TIMEOUT_MS: 30000,
+  RASCUNHO_HORAS: 24
+};
+
+const UNIDADES = {
+  Centro: {
+    endereco: 'Rua Curitiba, 656, 11º andar - Centro, Belo Horizonte',
+    ref: '(Abaixo da Galeria do Ouvidor, em frente à Casa&Video)'
+  },
+  Eldorado: {
+    endereco: 'Av. João César de Oliveira, 953, 2º andar - Eldorado',
+    ref: '(Em frente à Caixa Econômica Federal, ao lado da Oral Centter, próximo ao Big Shopping)'
+  }
+};
+
+// Usado só se a planilha não devolver a equipe (sem dados pessoais).
+const OPERADORES_PADRAO = [
+  ['ALANA', 'Amanda Rodrigues', '#3b82f6'], ['BARBÁRA', 'Barbára', '#f472b6'], ['GABRIELA', 'Sophia Martins', '#10b981'],
+  ['IGOR', 'Igor Araujo da Silva', '#0891b2'], ['NAIARA', 'Naiara Oliveira', '#8b5cf6'], ['NOEMY', 'Noemy Ferreira', '#ec4899'],
+  ['RAIANE', 'Raiane Santos', '#f97316'], ['SHEILA', 'Cristina Almeida', '#ef4444'], ['THAIS', 'Thais Carvalho', '#06b6d4'],
+  ['TREINAMENTO', 'Coordenação', '#64748b'], ['WELKER', 'Welker Supervisor', '#a855f7']
+].map(([id, nome, cor]) => ({ id, nome, cor, cargo: 'Operador' }));
+
+const STATUS = [
+  { v: '', label: 'Pendente', tone: 'warn' },
+  { v: 'CONFIRMADA', label: 'Confirmada', tone: 'ok' },
+  { v: 'JÁ VEIO', label: 'Já veio', tone: 'ok' },
+  { v: 'MATRICULA', label: 'Matrícula', tone: 'ok' },
+  { v: 'PUXADA', label: 'Puxada', tone: 'orng' },
+  { v: 'REAGENDAR', label: 'Reagendar', tone: 'info' },
+  { v: 'NÃO ATENDEU', label: 'Não atendeu', tone: 'bad' },
+  { v: 'CANCELADA', label: 'Cancelada', tone: 'bad' },
+  { v: 'SI SEM INTERESSE', label: 'Sem interesse', tone: 'bad' },
+  { v: 'DESCLASSIFICADA', label: 'Desclassificada', tone: 'gray' }
+];
+const CONFIRMADOS = ['CONFIRMADA', 'JÁ VEIO', 'MATRICULA'];
+const CANCELADOS = ['CANCELADA', 'SI SEM INTERESSE'];
+const FILTROS = [
+  { id: '', label: 'Todos', test: () => true },
+  { id: 'ok', label: 'Confirmados', test: s => CONFIRMADOS.includes(s) },
+  { id: 'pend', label: 'Pendentes', test: s => !s },
+  { id: 'pux', label: 'Puxadas', test: s => s === 'PUXADA' },
+  { id: 'reag', label: 'Reagendar', test: s => s === 'REAGENDAR' },
+  { id: 'na', label: 'Não atendeu', test: s => s === 'NÃO ATENDEU' },
+  { id: 'canc', label: 'Cancelados', test: s => CANCELADOS.includes(s) }
+];
+const DIAS = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+
+const KEYS = { session: 'ij.session', theme: 'ij.theme', drafts: 'ij.rascunhos', metas: 'ij.metas', fotos: 'ij.fotos', unidade: 'ij.unidade' };
+// Chaves da versão antiga que guardavam "autenticado=true" no navegador.
+['agCentroAuth', 'agCentroSuper', 'agCentroUser', 'agCentroOperadores', 'agCentro'].forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+
+/* ------------------------------------------------------------------ */
+/* Estado                                                              */
+/* ------------------------------------------------------------------ */
+const S = {
+  session: null,          // { token, user, role, exp }
+  authInfo: null,
+  ops: [],                // equipe
+  mode: 'rapido',
+  when: 'proximo',
+  drafts: [],
+  agenda: { date: new Date(), items: [], filter: '', search: '' },
+  today: [],
+  admin: { period: 'hoje', start: null, end: null, data: [], tab: 'ranking' },
+  metas: { diaria: 0, semanal: 0, mensal: 0, taxa: 0 },
+  editing: null,
+  editingOp: null,
+  pinTarget: null
+};
+
+/* ------------------------------------------------------------------ */
+/* Utilitários                                                         */
+/* ------------------------------------------------------------------ */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const byId = id => document.getElementById(id);
+
+/** Cria elementos com segurança (texto sempre via textContent). */
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') n.className = v;
+    else if (k === 'text') n.textContent = v;
+    else if (k === 'dataset') Object.assign(n.dataset, v);
+    else if (k === 'style') Object.assign(n.style, v);
+    else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
+    else if (k in n && typeof v !== 'string') n[k] = v;
+    else n.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    n.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return n;
+}
+function icon(name, cls = '') {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'ic ' + cls);
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', '#i-' + name);
+  svg.appendChild(use);
+  return svg;
+}
+const str = v => (v == null ? '' : String(v)).trim();
+const safeColor = c => (/^#[0-9a-f]{6}$/i.test(str(c)) ? str(c) : '#64748b');
+const pad = n => String(n).padStart(2, '0');
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2));
+function randInt(min, max) { const a = new Uint32Array(1); crypto.getRandomValues(a); return min + (a[0] % (max - min + 1)); }
+
+/* Datas */
+const toISO = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const toBR = d => `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+function addDays(d, n) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12); x.setDate(x.getDate() + n); return x; }
+function nextBusinessDay(from = new Date()) { const d = addDays(from, 1); if (d.getDay() === 0) d.setDate(d.getDate() + 1); return d; }
+function parseISO(s) { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str(s)); if (!m) return null; const d = new Date(+m[1], +m[2] - 1, +m[3], 12); return d.getMonth() === +m[2] - 1 ? d : null; }
+function parseBR(s) { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(str(s)); if (!m) return null; const d = new Date(+m[3], +m[2] - 1, +m[1], 12); return d.getMonth() === +m[2] - 1 && d.getDate() === +m[1] ? d : null; }
+const isoToBR = s => { const d = parseISO(s); return d ? toBR(d) : ''; };
+const brToISO = s => { const d = parseBR(s); return d ? toISO(d) : ''; };
+/** Data vinda da planilha pode ser DD/MM/AAAA, AAAA-MM-DD ou ISO completo. */
+function anyToBR(s) {
+  s = str(s);
+  if (parseBR(s)) return s;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return s;
+}
+const isTime = t => /^([01]\d|2[0-3]):[0-5]\d$/.test(str(t));
+function normTime(t) { const m = /^(\d{1,2})[:hH]?(\d{2})?$/.exec(str(t).replace(/\s/g, '')); if (!m) return str(t); const h = +m[1], mi = m[2] ? +m[2] : 0; return h < 24 && mi < 60 ? `${pad(h)}:${pad(mi)}` : str(t); }
+const weekday = d => DIAS[d.getDay()];
+function ageFrom(d) { if (!d) return ''; const h = new Date(); let a = h.getFullYear() - d.getFullYear(); if (h.getMonth() < d.getMonth() || (h.getMonth() === d.getMonth() && h.getDate() < d.getDate())) a--; return a > 0 && a < 100 ? a : ''; }
+
+/* Telefones: formato 55 + DDD + número */
+function normPhone(v) {
+  let d = str(v).replace(/\D/g, '');
+  if (!d) return '';
+  while (d.startsWith('5555')) d = d.slice(2);
+  if (d.length === 10 || d.length === 11) d = '55' + d;
+  return d;
+}
+const isPhone = d => /^55\d{10,11}$/.test(d);
+function fmtPhone(v) {
+  const d = str(v).replace(/\D/g, '');
+  const m = /^55(\d{2})(\d{4,5})(\d{4})$/.exec(d);
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : str(v);
+}
+const waLink = (tel, msg) => `https://wa.me/${encodeURIComponent(normPhone(tel))}?text=${encodeURIComponent(msg)}`;
+
+function titleCase(s) {
+  return str(s).replace(/\s+/g, ' ').toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase())
+    .replace(/\b(Da|De|Do|Das|Dos|E)\b/g, w => w.toLowerCase());
+}
+const cleanName = s => str(s).replace(/[<>{}[\]\\=]/g, '').replace(/\s+/g, ' ').slice(0, 80);
+
+/* Storage */
+const store = {
+  get(k, def = null) { try { const v = localStorage.getItem(k); return v == null ? def : JSON.parse(v); } catch (_) { return def; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { toast('Memória do navegador cheia.', 'warning'); } },
+  del(k) { try { localStorage.removeItem(k); } catch (_) {} }
+};
+
+/* Toast */
+function toast(msg, type = 'info') {
+  const t = el('div', { class: `toast ${type}`, text: str(msg).slice(0, 300) });
+  byId('toasts').appendChild(t);
+  setTimeout(() => { t.classList.add('hide'); setTimeout(() => t.remove(), 300); }, type === 'error' ? 5000 : 3200);
+}
+
+/* Botão ocupado */
+function busy(btn, on, label) {
+  if (!btn) return;
+  if (on) {
+    btn.dataset.html = btn.innerHTML;
+    btn.disabled = true;
+    btn.replaceChildren(icon('refresh', 'spin'), document.createTextNode(' ' + (label || 'Aguarde…')));
+  } else {
+    btn.disabled = false;
+    if (btn.dataset.html != null) btn.innerHTML = btn.dataset.html; // conteúdo original, estático
+  }
+}
+
+function markInvalid(input, bad) { input.classList.toggle('invalid', !!bad); if (bad) input.focus(); return !bad; }
+
+/* Confirmação */
+function confirmar(title, text, okLabel = 'Confirmar') {
+  return new Promise(resolve => {
+    const d = byId('dlg-confirm');
+    byId('confirm-title').textContent = title;
+    byId('confirm-text').textContent = text;
+    byId('confirm-ok').textContent = okLabel;
+    d.returnValue = '';
+    d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
+    d.showModal();
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* API (Apps Script)                                                   */
+/* ------------------------------------------------------------------ */
+class ApiError extends Error { constructor(msg, code) { super(msg); this.code = code; } }
+
+async function request(url, opts, timeout = CONFIG.TIMEOUT_MS) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
+  try {
+    const res = await fetch(url, { ...opts, signal: ctrl.signal, redirect: 'follow', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); } catch (_) { throw new ApiError('Resposta inválida do servidor. Confira a implantação do Apps Script.', 'BAD_RESPONSE'); }
+    if (json && json.code === 'AUTH') { sessionExpired(json.message); throw new ApiError(json.message || 'Sessão expirada.', 'AUTH'); }
+    return json;
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    if (e.name === 'AbortError') throw new ApiError('Tempo esgotado. Verifique a internet — confira na agenda se salvou antes de repetir.', 'TIMEOUT');
+    throw new ApiError('Sem conexão com o servidor.', 'NETWORK');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const api = {
+  get(action, params = {}, timeout) {
+    const q = new URLSearchParams({ action });
+    Object.entries(params).forEach(([k, v]) => { if (v != null && v !== '') q.set(k, v); });
+    if (S.session) q.set('token', S.session.token);
+    return request(`${CONFIG.SCRIPT_URL}?${q}`, { method: 'GET' }, timeout);
+  },
+  post(payload, timeout) {
+    const body = { ...payload };
+    if (S.session) body.token = S.session.token;
+    return request(CONFIG.SCRIPT_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) }, timeout);
+  }
+};
+async function must(p) {
+  const j = await p;
+  if (!j || j.status !== 'success') throw new ApiError((j && j.message) || 'O servidor recusou a operação.');
+  return j;
+}
+
+/** Mesmo conteúdo reenviado em até 10 min usa o mesmo requestId → o servidor não duplica. */
+const sentKeys = new Map();
+function requestIdFor(obj) {
+  const key = JSON.stringify(obj);
+  const prev = sentKeys.get(key);
+  if (prev && Date.now() - prev.ts < 600000) return prev.id;
+  const id = uuid();
+  sentKeys.set(key, { id, ts: Date.now() });
+  return id;
+}
+
+async function saveAppointment(fields) {
+  const base = { action: 'saveAppointment', ...fields, assistente: S.session.user };
+  const requestId = requestIdFor(base);
+  return must(api.post({ ...base, requestId, horario_lancamento: new Date().toLocaleString('pt-BR') }));
+}
+
+/** Busca agendamentos de um intervalo (uma chamada). Operador comum só recebe os próprios. */
+async function fetchRange(startISO, endISO) {
+  const assistant = isAdmin() ? '' : S.session.user;
+  try {
+    const j = await api.get('getAppointmentsRange', { start: startISO, end: endISO, assistant });
+    if (j.status === 'success' && Array.isArray(j.data)) {
+      return j.data.map(d => ({ ...d, operador: str(d.assistente || d.operador || assistant).toUpperCase() }));
+    }
+    if (j.status === 'success') return [];
+    throw new ApiError(j.message || 'Erro ao buscar agendamentos.');
+  } catch (e) {
+    if (e.code === 'AUTH' || e.code === 'NETWORK' || e.code === 'TIMEOUT') throw e;
+    return fetchRangeLegacy(startISO, endISO); // servidor sem getAppointmentsRange
+  }
+}
+async function fetchRangeLegacy(startISO, endISO) {
+  const targets = isAdmin() ? S.ops.map(o => o.id) : [S.session.user];
+  const dates = [];
+  for (let d = parseISO(startISO); d && toISO(d) <= endISO; d = addDays(d, 1)) dates.push(toISO(d));
+  const tasks = [];
+  targets.forEach(id => dates.forEach(ds => tasks.push({ id, ds })));
+  const out = [];
+  for (let i = 0; i < tasks.length; i += 6) {
+    const res = await Promise.all(tasks.slice(i, i + 6).map(async ({ id, ds }) => {
+      try {
+        const j = await api.get('getAppointments', { assistant: id, date: ds }, 15000);
+        return j.status === 'success' && Array.isArray(j.data) ? j.data.map(d => ({ ...d, operador: id })) : [];
+      } catch (e) { if (e.code === 'AUTH') throw e; return []; }
+    }));
+    res.forEach(a => out.push(...a));
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tema                                                                */
+/* ------------------------------------------------------------------ */
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  $$('#btn-theme use, #login-theme use').forEach(u => u.setAttribute('href', t === 'dark' ? '#i-sun' : '#i-moon'));
+  const meta = $('meta[name="theme-color"]');
+  if (meta) meta.content = t === 'dark' ? '#0d0f30' : '#f4f5fa';
+}
+function toggleTheme() {
+  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  store.set(KEYS.theme, t);
+  applyTheme(t);
+}
+applyTheme(store.get(KEYS.theme) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+
+/* ------------------------------------------------------------------ */
+/* Sessão / login                                                      */
+/* ------------------------------------------------------------------ */
+const isAdmin = () => !!(S.session && S.session.role === 'admin');
+const opById = id => S.ops.find(o => o.id === id);
+const opName = id => (opById(id) || {}).nome || id;
+
+function assinatura(userId, unidade) {
+  if (userId === 'GABRIELA') return unidade === 'Centro' ? 'Sara Gabriela Silva' : 'Sophia Martins';
+  return opName(userId);
+}
+
+function sessionExpired(msg) {
+  if (!S.session) return;
+  S.session = null;
+  store.del(KEYS.session);
+  toast(msg || 'Sessão expirada. Entre novamente.', 'warning');
+  showLogin();
+}
+
+async function showLogin() {
+  byId('app').hidden = true;
+  byId('screen-login').hidden = false;
+  const sel = byId('login-user');
+  const err = byId('login-error');
+  const btn = byId('login-btn');
+  err.hidden = true;
+  btn.disabled = true;
+  sel.replaceChildren(el('option', { value: '', text: 'Carregando equipe…' }));
+  try {
+    const info = await api.get('authInfo', {}, 15000);
+    if (!info || info.auth !== true) {
+      throw new ApiError('O servidor ainda não tem a camada de segurança. Instale o arquivo Seguranca.gs no Apps Script (veja o LEIA-ME).');
+    }
+    S.authInfo = info;
+    const users = (info.usuarios || []).slice().sort((a, b) => a.id.localeCompare(b.id, 'pt-BR'));
+    sel.replaceChildren(el('option', { value: '', text: '— Selecione —' }),
+      ...users.map(u => el('option', { value: u.id, text: u.admin ? `${u.id} · gerência` : u.id })));
+    const last = store.get('ij.lastUser');
+    if (last && users.some(u => u.id === last)) sel.value = last;
+    onLoginUserChange();
+    btn.disabled = false;
+    btn.textContent = 'Entrar';
+  } catch (e) {
+    S.authInfo = null;
+    sel.replaceChildren(el('option', { value: '', text: 'Indisponível' }));
+    err.textContent = e.message;
+    err.hidden = false;
+    btn.textContent = 'Tentar de novo';
+    btn.disabled = false;
+  }
+}
+
+function onLoginUserChange() {
+  const id = byId('login-user').value;
+  const u = (S.authInfo && S.authInfo.usuarios || []).find(x => x.id === id);
+  const needsPin = !!u && (u.temPin || u.admin || S.authInfo.exigirPinTodos);
+  byId('login-pin-wrap').hidden = !needsPin;
+  const hint = byId('login-hint');
+  hint.hidden = !(u && !needsPin);
+  hint.textContent = 'Você ainda não tem PIN. Depois de entrar, crie um em Painel → Trocar PIN.';
+  byId('login-error').hidden = true;
+  if (needsPin) setTimeout(() => byId('login-pin').focus(), 50);
+}
+
+async function doLogin(ev) {
+  ev.preventDefault();
+  if (!S.authInfo) return showLogin();
+  const usuario = byId('login-user').value;
+  const pin = byId('login-pin').value;
+  const err = byId('login-error');
+  err.hidden = true;
+  if (!usuario) { err.textContent = 'Selecione seu nome.'; err.hidden = false; return; }
+  const btn = byId('login-btn');
+  busy(btn, true, 'Entrando…');
+  try {
+    const j = await must(api.post({ action: 'login', usuario, pin }, 20000));
+    S.session = { token: j.token, user: j.usuario, role: j.papel, exp: j.expira };
+    store.set(KEYS.session, S.session);
+    store.set('ij.lastUser', j.usuario);
+    byId('login-pin').value = '';
+    enterApp();
+  } catch (e) {
+    err.textContent = e.message;
+    err.hidden = false;
+    byId('login-pin').select();
+  } finally {
+    busy(btn, false);
+  }
+}
+
+async function logout() {
+  if (S.drafts.length && !(await confirmar('Sair?', 'Os rascunhos do modo Completo continuam salvos neste aparelho por 24h.', 'Sair'))) return;
+  S.session = null;
+  store.del(KEYS.session);
+  showLogin();
+}
+
+/* ------------------------------------------------------------------ */
+/* Entrada no app                                                      */
+/* ------------------------------------------------------------------ */
+function enterApp() {
+  byId('screen-login').hidden = true;
+  byId('app').hidden = false;
+  byId('me-name').textContent = S.session.user;
+  byId('me-role').hidden = !isAdmin();
+  byId('nav-admin').hidden = !isAdmin();
+  S.ops = OPERADORES_PADRAO.slice();
+  if (S.authInfo && S.authInfo.usuarios && S.authInfo.usuarios.length) {
+    S.ops = S.authInfo.usuarios.map(u => ({ id: u.id, nome: u.nome, cor: safeColor(u.cor), cargo: u.cargo, temPin: u.temPin }));
+  }
+  fillAssinatura();
+  loadOperadores();
+  updateProxLabel();
+  go('agendar');
+}
+
+async function loadOperadores(showToast) {
+  try {
+    const j = await must(api.get('getOperadores', { unidade: CONFIG.UNIDADE }));
+    const pins = {};
+    ((S.authInfo && S.authInfo.usuarios) || []).forEach(u => { pins[u.id] = u.temPin; });
+    const list = (j.data || []).map(o => {
+      const id = str(o.apelido || o.id).toUpperCase();
+      return id && {
+        id, nome: str(o.nome) || id, cor: safeColor(o.cor), cargo: str(o.cargo) || 'Operador',
+        telefone: str(o.telefone), nascimento: str(o.nascimento), email: str(o.email), endereco: str(o.endereco), temPin: !!pins[id]
+      };
+    }).filter(Boolean);
+    if (list.length) S.ops = list;
+    fillAssinatura();
+    if (!byId('page-admin').hidden) renderEquipe();
+    if (showToast) toast(`Equipe sincronizada (${list.length}).`, 'success');
+  } catch (e) {
+    if (showToast) toast(e.message, 'error');
+  }
+}
+
+function fillAssinatura() {
+  const sel = byId('m-assinatura');
+  sel.replaceChildren(...S.ops.map(o => el('option', { value: o.id, text: o.id })));
+  sel.value = S.session ? S.session.user : '';
+  sel.disabled = !isAdmin();
+}
+
+/* ------------------------------------------------------------------ */
+/* Navegação                                                           */
+/* ------------------------------------------------------------------ */
+function go(page) {
+  if (page === 'admin' && !isAdmin()) page = 'agendar';
+  $$('.page').forEach(p => { p.hidden = p.id !== 'page-' + page; });
+  $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+  window.scrollTo({ top: 0 });
+  if (page === 'agenda') loadAgenda();
+  if (page === 'painel') loadPainel();
+  if (page === 'admin') loadAdmin();
+}
+
+function setMode(mode) {
+  S.mode = mode;
+  $$('#mode-tabs .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  ['rapido', 'completo', 'texto', 'mensagem'].forEach(m => { byId('panel-' + m).hidden = m !== mode; });
+  if (mode === 'completo') renderDrafts();
+}
+
+/* ------------------------------------------------------------------ */
+/* Modo Rápido                                                         */
+/* ------------------------------------------------------------------ */
+function updateProxLabel() {
+  const d = nextBusinessDay();
+  byId('r-prox-label').textContent = `(${pad(d.getDate())}/${pad(d.getMonth() + 1)})`;
+  byId('r-data').min = toISO(new Date());
+}
+
+function setWhen(w) {
+  S.when = w;
+  $$('#r-quando .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.when === w));
+  byId('r-data').hidden = w !== 'data';
+  if (w === 'data' && !byId('r-data').value) byId('r-data').value = toISO(nextBusinessDay());
+}
+
+async function submitRapido(ev) {
+  ev.preventDefault();
+  const jovem = cleanName(byId('r-jovem').value);
+  const resp = cleanName(byId('r-resp').value);
+  const tel = normPhone(byId('r-tel').value);
+  const hora = normTime(byId('r-hora').value);
+
+  if (!markInvalid(byId('r-jovem'), jovem.length < 2)) return toast('Informe o nome do jovem.', 'warning');
+  if (!markInvalid(byId('r-resp'), resp.length < 2)) return toast('Informe o responsável.', 'warning');
+  if (!markInvalid(byId('r-tel'), tel && !isPhone(tel))) return toast('Telefone inválido. Use DDD + número.', 'warning');
+  if (!markInvalid(byId('r-hora'), !isTime(hora))) return toast('Informe o horário.', 'warning');
+
+  let date;
+  if (S.when === 'hoje') date = new Date();
+  else if (S.when === 'data') {
+    date = parseISO(byId('r-data').value);
+    if (!markInvalid(byId('r-data'), !date || toISO(date) < toISO(new Date()))) return toast('Escolha uma data de hoje em diante.', 'warning');
+  } else date = nextBusinessDay();
+  if (date.getDay() === 0 && !(await confirmar('Domingo?', `${toBR(date)} é domingo. Lançar mesmo assim?`, 'Lançar'))) return;
+
+  const btn = byId('r-submit');
+  busy(btn, true, 'Lançando…');
+  try {
+    await saveAppointment({
+      jovem: titleCase(jovem), responsavel: titleCase(resp), numero_responsavel: tel, numero_jovem: '',
+      horario: hora, local: byId('unidade').value, data: toBR(date), isPuxada: toISO(date) === toISO(new Date())
+    });
+    toast(`Agendado: ${titleCase(jovem)} · ${toBR(date)} às ${hora}`, 'success');
+    clearRapido();
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally {
+    busy(btn, false);
+  }
+}
+function clearRapido() {
+  ['r-jovem', 'r-resp', 'r-tel', 'r-hora'].forEach(id => { byId(id).value = ''; byId(id).classList.remove('invalid'); });
+  byId('r-jovem').focus();
+}
+
+/* ------------------------------------------------------------------ */
+/* Modo Completo (rascunhos + mensagens)                               */
+/* ------------------------------------------------------------------ */
+function loadDrafts() {
+  const d = store.get(KEYS.drafts);
+  S.drafts = d && Date.now() - d.ts < CONFIG.RASCUNHO_HORAS * 3600000 && Array.isArray(d.items) ? d.items : [];
+}
+function saveDrafts() { store.set(KEYS.drafts, { ts: Date.now(), items: S.drafts }); }
+
+function addDraft(puxada) {
+  const d = puxada ? new Date() : nextBusinessDay();
+  S.drafts.push({ id: uuid(), tipo: puxada ? 'PUXADA' : 'AMANHÃ', jovem: '', nasc: '', responsavel: '', tel_resp: '', tel_jovem: '', data: toISO(d), horario: '', irmaos: '', codigo: '', lancado: false });
+  saveDrafts();
+  renderDrafts();
+  const last = $('#c-list .card:last-child input');
+  if (last) last.focus();
+}
+
+function draftField(r, key, label, attrs = {}) {
+  const input = el('input', { value: r[key] || '', maxlength: attrs.maxlength || 80, ...attrs });
+  input.addEventListener('input', () => { r[key] = input.value; r.lancado = false; saveDrafts(); });
+  return el('label', { class: 'field' }, el('span', { text: label }), input);
+}
+
+function renderDrafts() {
+  const list = byId('c-list');
+  list.replaceChildren();
+  byId('c-actions').hidden = !S.drafts.length;
+  if (!S.drafts.length) {
+    list.append(el('div', { class: 'empty', text: 'Nenhum rascunho. Toque em “Próx. dia útil” ou “Puxada”.' }));
+    return;
+  }
+  S.drafts.forEach((r, i) => {
+    const rm = el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Remover', onclick: async () => {
+      if ((r.jovem || r.responsavel) && !(await confirmar('Remover rascunho?', r.jovem || 'Este rascunho será apagado.', 'Remover'))) return;
+      S.drafts = S.drafts.filter(x => x.id !== r.id);
+      saveDrafts(); renderDrafts();
+    } }, icon('trash'));
+    list.append(el('div', { class: 'card' },
+      el('div', { class: 'rec-head' },
+        el('div', { class: 'row' }, el('span', { class: 'badge ' + (r.tipo === 'PUXADA' ? 't-orng' : 't-info'), text: r.tipo === 'PUXADA' ? 'Puxada' : 'Próx. dia útil' }), el('span', { class: 'muted small', text: '#' + (i + 1) }), r.lancado ? el('span', { class: 'badge t-ok', text: 'Lançado' }) : null),
+        rm),
+      el('div', { class: 'grid-2' },
+        draftField(r, 'jovem', 'Jovem *', { autocapitalize: 'words' }),
+        draftField(r, 'nasc', 'Nascimento', { type: 'date' }),
+        draftField(r, 'responsavel', 'Responsável *', { autocapitalize: 'words' }),
+        draftField(r, 'tel_resp', 'Tel. responsável *', { type: 'tel', inputmode: 'tel', maxlength: 20 }),
+        draftField(r, 'tel_jovem', 'Tel. jovem', { type: 'tel', inputmode: 'tel', maxlength: 20 }),
+        draftField(r, 'data', 'Data *', { type: 'date' }),
+        draftField(r, 'horario', 'Horário *', { type: 'time', step: 300 }),
+        draftField(r, 'irmaos', 'Irmãos (opcional)', { maxlength: 120 })
+      )));
+  });
+}
+
+function draftProblems(r) {
+  const p = [];
+  if (cleanName(r.jovem).length < 2) p.push('jovem');
+  if (cleanName(r.responsavel).length < 2) p.push('responsável');
+  if (!isPhone(normPhone(r.tel_resp))) p.push('telefone do responsável');
+  if (r.tel_jovem && !isPhone(normPhone(r.tel_jovem))) p.push('telefone do jovem');
+  if (!parseISO(r.data)) p.push('data');
+  if (!isTime(normTime(r.horario))) p.push('horário');
+  return p;
+}
+
+function buildConvocacao(r, tipo, unidade) {
+  const d = parseISO(r.data);
+  const idade = ageFrom(parseISO(r.nasc));
+  const u = UNIDADES[unidade] || UNIDADES.Centro;
+  const org = tipo === 'Projeto' ? 'Coordenação | Projeto Impacto Jovem' : 'Instituto Impacto Jovem';
+  return [
+    '*CONVOCAÇÃO – TESTE VOCACIONAL E CADASTRO GRATUITO*', '',
+    `*Jovem:* ${titleCase(r.jovem)}${idade ? ` (${idade} anos)` : ''}`,
+    `*Responsável:* ${titleCase(r.responsavel)}`,
+    r.irmaos && str(r.irmaos) ? `*Irmãos:* ${str(r.irmaos)}` : null,
+    `*Quando:* ${weekday(d)}, ${toBR(d)} às *${normTime(r.horario)}* (chegar 10 min antes)`,
+    `*Onde:* ${u.endereco} ${u.ref}`,
+    '*Levar:* RG, CPF ou certidão do jovem + comprovante de residência',
+    `*Código:* ${r.codigo}`, '',
+    'A presença do responsável é indispensável.', '',
+    `*${assinatura(S.session.user, unidade)}* | ${org}`
+  ].filter(x => x !== null).join('\n');
+}
+
+function generateMessages(tipo) {
+  const box = byId('c-msgs');
+  box.replaceChildren();
+  const unidade = byId('unidade').value;
+  const validos = [], invalidos = [];
+  S.drafts.forEach((r, i) => { const p = draftProblems(r); (p.length ? invalidos : validos).push({ r, i, p }); });
+  if (invalidos.length) toast(`Rascunho #${invalidos[0].i + 1}: falta ${invalidos[0].p.join(', ')}.`, 'warning');
+  if (!validos.length) return;
+
+  validos.forEach(({ r }) => {
+    if (!r.codigo) { r.codigo = (cleanName(r.jovem).split(' ')[0] || 'JOV').normalize('NFD').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 3).padEnd(3, 'X') + randInt(100, 999); saveDrafts(); }
+    const msg = buildConvocacao(r, tipo, unidade);
+    const ta = el('textarea', { readOnly: true, rows: 9 });
+    ta.value = msg;
+    const btnSave = el('button', { type: 'button', class: 'btn ' + (r.lancado ? 'btn-ok' : 'btn-primary') + ' grow' }, icon(r.lancado ? 'check' : 'cloud'), r.lancado ? 'Lançado' : 'Lançar');
+    btnSave.disabled = !!r.lancado;
+    btnSave.addEventListener('click', async () => {
+      busy(btnSave, true, 'Lançando…');
+      try {
+        const nasc = parseISO(r.nasc);
+        const date = parseISO(r.data);
+        await saveAppointment({
+          jovem: titleCase(cleanName(r.jovem)), responsavel: titleCase(cleanName(r.responsavel)),
+          numero_responsavel: normPhone(r.tel_resp), numero_jovem: normPhone(r.tel_jovem),
+          data_nascimento: nasc ? toBR(nasc) : '', idade: ageFrom(nasc) || '',
+          horario: normTime(r.horario), local: unidade, data: toBR(date),
+          codigo: r.codigo, irmaos: str(r.irmaos), isPuxada: toISO(date) === toISO(new Date())
+        });
+        r.lancado = true; saveDrafts();
+        delete btnSave.dataset.html;
+        btnSave.disabled = true;
+        btnSave.className = 'btn btn-ok grow';
+        btnSave.replaceChildren(icon('check'), document.createTextNode('Lançado'));
+        toast(`${titleCase(r.jovem)} lançado na planilha.`, 'success');
+        renderDrafts();
+      } catch (e) {
+        busy(btnSave, false);
+        toast(e.message, 'error');
+      }
+    });
+    box.append(el('div', { class: 'card msg-box stack' },
+      el('div', { class: 'row between' }, el('strong', { text: titleCase(r.jovem) }), el('span', { class: 'muted small', text: fmtPhone(normPhone(r.tel_resp)) })),
+      ta,
+      el('div', { class: 'row wrap' },
+        el('button', { type: 'button', class: 'btn btn-ghost grow', onclick: () => copy(msg) }, icon('copy'), 'Copiar'),
+        el('a', { class: 'btn btn-whats grow', href: waLink(r.tel_resp, msg), target: '_blank', rel: 'noopener noreferrer' }, icon('msg'), 'WhatsApp'),
+        btnSave)));
+  });
+  toast(`${validos.length} mensagem(ns) gerada(s).`, 'success');
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast('Copiado!', 'success'); }
+  catch (_) { toast('Não foi possível copiar. Selecione o texto manualmente.', 'warning'); }
+}
+
+/* ------------------------------------------------------------------ */
+/* Modo "Colar texto" (leitor local, nada sai do aparelho)             */
+/* ------------------------------------------------------------------ */
+const norm = s => str(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function nextWeekday(target) { const d = new Date(); let diff = (target - d.getDay() + 7) % 7; if (diff === 0) diff = 7; return addDays(d, diff); }
+
+function extractTime(text) {
+  const t = norm(text);
+  let m = t.match(/\b([01]?\d|2[0-3])\s*[:h]\s*([0-5]\d)\b/);
+  if (m) return `${pad(+m[1])}:${m[2]}`;
+  m = t.match(/\b(\d{1,2})\s*(?:horas?|hrs?|h)\b/);
+  if (m && +m[1] < 24) { let h = +m[1]; if (h >= 1 && h <= 7 && /tarde|noite/.test(t)) h += 12; return `${pad(h)}:00`; }
+  m = t.match(/\b([1-9]|1[0-2])\s*(?:da\s+)?tarde\b/);
+  if (m) { let h = +m[1]; if (h < 12) h += 12; return `${pad(h)}:00`; }
+  return '';
+}
+function extractDate(text) {
+  const raw = str(text), t = norm(raw);
+  const m = raw.match(/\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/);
+  if (m) {
+    let y = m[3] ? +m[3] : new Date().getFullYear();
+    if (y < 100) y += 2000;
+    const d = new Date(y, +m[2] - 1, +m[1], 12);
+    if (d.getMonth() === +m[2] - 1) return { date: d, sure: true };
+  }
+  if (/\bhoje\b|puxada/.test(t)) return { date: new Date(), sure: true };
+  if (/\bamanha\b|proximo dia util|dia seguinte/.test(t)) return { date: nextBusinessDay(), sure: true };
+  const dias = [['domingo', 0], ['segunda', 1], ['terca', 2], ['quarta', 3], ['quinta', 4], ['sexta', 5], ['sabado', 6]];
+  for (const [n, i] of dias) if (t.includes(n)) return { date: nextWeekday(i), sure: true };
+  return { date: nextBusinessDay(), sure: false };
+}
+function extractPhone(text) {
+  const c = str(text).match(/(?:\+?55)?\s*\(?\d{2}\)?\s*9?\s?\d{4}[-\s]?\d{4}/g);
+  return c ? normPhone(c[0]) : '';
+}
+function afterPatterns(raw, patterns) {
+  for (const p of patterns) { const m = raw.match(p); if (m && m[1] && m[1].trim().length > 1) return titleCase(m[1]); }
+  return '';
+}
+const STOP = '(?=,|\\.|\\n|\\d|\\s+(?:amanh|hoje|às|as|para|pra|com|no|na|meu|minha|dia|telefone|numero|número|e\\s+sou)\\b|$)';
+function parseTexto(raw) {
+  const low = norm(raw);
+  const responsavel = afterPatterns(raw, [
+    new RegExp('(?:respons[aá]vel|resp\\.?|sou\\s+(?:a|o)\\s+(?:m[aã]e|pai|av[oó]|tia|tio|respons[aá]vel)|m[aã]e|pai)\\s*(?:dele|dela|do jovem|da jovem)?\\s*(?:é|e|:|-)?\\s*([A-Za-zÀ-ÿ ]{2,45}?)' + STOP, 'i'),
+    new RegExp('(?:meu nome é|me chamo|aqui é)\\s*([A-Za-zÀ-ÿ ]{2,45}?)' + STOP, 'i')
+  ]);
+  let jovem = afterPatterns(raw, [
+    new RegExp('(?:jovem|aluno|aluna|filho|filha|menino|menina|garoto|garota|neto|neta|sobrinho|sobrinha)\\s*(?:é|e|:|-)?\\s*([A-Za-zÀ-ÿ ]{2,45}?)' + STOP, 'i'),
+    new RegExp('(?:marcar|agendar|agenda|colocar|lançar|lancar)\\s+(?:o|a)?\\s*([A-Za-zÀ-ÿ ]{2,45}?)' + STOP, 'i'),
+    new RegExp('nome\\s*(?:do jovem|da jovem)?\\s*(?:é|e|:|-)?\\s*([A-Za-zÀ-ÿ ]{2,45}?)' + STOP, 'i')
+  ]);
+  if (!jovem) {
+    const line = raw.split(/\n+/).map(s => s.trim()).find(l => /^[A-Za-zÀ-ÿ ]{3,45}$/.test(l) && !/centro|eldorado|respons|telefone|hor[aá]rio/i.test(l));
+    if (line) jovem = titleCase(line);
+  }
+  const { date, sure } = extractDate(raw);
+  const horario = extractTime(raw);
+  const telefone = extractPhone(raw);
+  const local = /eldorado/.test(low) ? 'Eldorado' : /centro/.test(low) ? 'Centro' : byId('unidade').value;
+  const score = [jovem, responsavel, horario, sure, telefone].filter(Boolean).length;
+  return { jovem, responsavel, telefone, horario, date, sure, local, score };
+}
+
+function analisarTexto() {
+  const raw = byId('t-texto').value.trim();
+  if (!raw) return toast('Cole uma mensagem primeiro.', 'warning');
+  const p = parseTexto(raw);
+  byId('t-jovem').value = p.jovem;
+  byId('t-resp').value = p.responsavel;
+  byId('t-tel').value = p.telefone ? fmtPhone(p.telefone) : '';
+  byId('t-hora').value = p.horario;
+  byId('t-data').value = toISO(p.date);
+  byId('t-local').value = p.local;
+  const b = byId('t-score');
+  b.className = 'badge ' + (p.score >= 4 ? 't-ok' : p.score >= 3 ? 't-warn' : 't-bad');
+  b.textContent = p.score >= 4 ? 'Boa leitura' : p.score >= 3 ? 'Revise' : 'Incompleto';
+  byId('t-preview').hidden = false;
+  if (!p.sure) toast('Não achei a data no texto: usei o próximo dia útil. Confira.', 'warning');
+  byId('t-preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function submitTexto(ev) {
+  ev.preventDefault();
+  const jovem = cleanName(byId('t-jovem').value), resp = cleanName(byId('t-resp').value);
+  const tel = normPhone(byId('t-tel').value), hora = normTime(byId('t-hora').value), date = parseISO(byId('t-data').value);
+  if (!markInvalid(byId('t-jovem'), jovem.length < 2)) return toast('Confira o nome do jovem.', 'warning');
+  if (!markInvalid(byId('t-resp'), resp.length < 2)) return toast('Confira o responsável.', 'warning');
+  if (!markInvalid(byId('t-tel'), tel && !isPhone(tel))) return toast('Telefone inválido.', 'warning');
+  if (!markInvalid(byId('t-hora'), !isTime(hora))) return toast('Confira o horário.', 'warning');
+  if (!markInvalid(byId('t-data'), !date || toISO(date) < toISO(new Date()))) return toast('Confira a data (hoje em diante).', 'warning');
+  const btn = byId('t-submit');
+  busy(btn, true, 'Lançando…');
+  try {
+    await saveAppointment({
+      jovem: titleCase(jovem), responsavel: titleCase(resp), numero_responsavel: tel, numero_jovem: '',
+      horario: hora, local: byId('t-local').value, data: toBR(date), isPuxada: toISO(date) === toISO(new Date())
+    });
+    toast(`Agendado para ${toBR(date)} às ${hora}.`, 'success');
+    limparTexto();
+  } catch (e) { toast(e.message, 'error'); }
+  finally { busy(btn, false); }
+}
+function limparTexto() {
+  ['t-texto', 't-jovem', 't-resp', 't-tel', 't-hora', 't-data'].forEach(id => { byId(id).value = ''; byId(id).classList.remove('invalid'); });
+  byId('t-preview').hidden = true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mensagem rápida                                                     */
+/* ------------------------------------------------------------------ */
+function submitMensagem(ev) {
+  ev.preventDefault();
+  const jovem = cleanName(byId('m-jovem').value), tel = normPhone(byId('m-tel').value);
+  const date = parseISO(byId('m-data').value), hora = normTime(byId('m-hora').value), local = byId('m-local').value;
+  if (!markInvalid(byId('m-jovem'), jovem.length < 2)) return toast('Informe o jovem.', 'warning');
+  if (!markInvalid(byId('m-tel'), !isPhone(tel))) return toast('Telefone inválido.', 'warning');
+  if (!markInvalid(byId('m-data'), !date)) return toast('Informe a data.', 'warning');
+  if (!markInvalid(byId('m-hora'), !isTime(hora))) return toast('Informe o horário.', 'warning');
+  const u = UNIDADES[local] || UNIDADES.Centro;
+  const nome = assinatura(byId('m-assinatura').value || S.session.user, local);
+  const msg = `*${weekday(date)}, ${toBR(date)}, às ${hora}*, ${titleCase(jovem)} e responsável devem comparecer à *${u.endereco}*, para o *Teste Vocacional e Cadastramento Gratuito* ao Mercado de Trabalho. Apresentem *RG, comprovante de residência* e procurem por *${nome}*. A presença de ambos é indispensável: o não comparecimento implica no bloqueio de futuras oportunidades no projeto.\n\n${u.ref}`;
+  window.open(waLink(tel, msg), '_blank', 'noopener,noreferrer');
+  toast('Abrindo WhatsApp…', 'success');
+}
+
+/* ------------------------------------------------------------------ */
+/* Agenda                                                              */
+/* ------------------------------------------------------------------ */
+const statusInfo = v => STATUS.find(s => s.v === str(v)) || { v: str(v), label: str(v) || 'Pendente', tone: 'gray' };
+const loadingBox = txt => el('div', { class: 'loading' }, icon('refresh', 'spin'), el('div', { class: 'small mt-8', text: txt || 'Carregando…' }));
+
+let agendaSeq = 0;
+async function loadAgenda() {
+  const seq = ++agendaSeq;
+  const d = S.agenda.date;
+  byId('a-date').value = toISO(d);
+  const diff = Math.round((parseISO(toISO(d)) - parseISO(toISO(new Date()))) / 86400000);
+  $$('#a-days .seg-btn').forEach(b => b.classList.toggle('active', +b.dataset.days === diff));
+  byId('a-title').textContent = `${weekday(d)}, ${toBR(d)}`;
+  byId('a-list').replaceChildren(loadingBox('Buscando agendamentos…'));
+  try {
+    const items = await fetchRange(toISO(d), toISO(d));
+    if (seq !== agendaSeq) return; // o usuário trocou de data no meio
+    S.agenda.items = items;
+    if (toISO(d) === toISO(new Date())) S.today = items;
+    renderAgenda();
+  } catch (e) {
+    if (seq !== agendaSeq) return;
+    byId('a-list').replaceChildren(el('div', { class: 'empty' }, el('div', { text: e.message }),
+      el('button', { type: 'button', class: 'btn btn-ghost mt-12', onclick: loadAgenda }, icon('refresh'), 'Tentar de novo')));
+  }
+}
+
+function renderAgenda() {
+  const items = S.agenda.items;
+  const chips = byId('a-chips');
+  chips.replaceChildren(...FILTROS.map(f => el('button', {
+    type: 'button', class: 'chip' + (S.agenda.filter === f.id ? ' active' : ''),
+    onclick: () => { S.agenda.filter = f.id; renderAgenda(); }
+  }, f.label, el('b', { text: String(items.filter(a => f.test(str(a.situacao))).length) }))));
+
+  const f = FILTROS.find(x => x.id === S.agenda.filter) || FILTROS[0];
+  const q = norm(S.agenda.search);
+  const list = items
+    .filter(a => f.test(str(a.situacao)))
+    .filter(a => !q || norm([a.jovem, a.responsavel, a.telefone_resp, a.telefone_jovem, a.operador].join(' ')).includes(q))
+    .sort((a, b) => str(a.horario).localeCompare(str(b.horario)));
+
+  const box = byId('a-list');
+  box.replaceChildren();
+  if (!list.length) { box.append(el('div', { class: 'empty', text: items.length ? 'Nada com esse filtro.' : 'Nenhum agendamento nesta data.' })); return; }
+  list.forEach(item => box.append(appointmentCard(item)));
+}
+
+function appointmentCard(item) {
+  const st = statusInfo(item.situacao);
+  const card = el('div', { class: `card appt s-${st.tone}` });
+  const sel = el('select', { 'aria-label': 'Status' }, STATUS.map(s => el('option', { value: s.v, text: s.label })));
+  if (!STATUS.some(s => s.v === str(item.situacao))) sel.append(el('option', { value: str(item.situacao), text: str(item.situacao) }));
+  sel.value = str(item.situacao);
+  sel.addEventListener('change', () => changeStatus(item, sel, card));
+
+  const tel = normPhone(item.telefone_resp);
+  card.append(
+    el('div', { class: 'appt-time', text: str(item.horario) || '--:--' }),
+    el('div', { class: 'appt-body' },
+      el('div', { class: 'appt-name' }, isAdmin() && item.operador ? el('span', { class: 'op-tag', text: item.operador }) : null, str(item.jovem) || 'Sem nome'),
+      el('div', { class: 'appt-meta' },
+        el('span', { text: 'Resp: ' + (str(item.responsavel) || '—') }),
+        tel ? el('a', { href: 'tel:+' + tel, text: fmtPhone(tel) }) : null,
+        item.local ? el('span', { text: str(item.local) }) : null),
+      el('div', { class: 'appt-actions' },
+        sel,
+        el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Editar', onclick: () => openEdit(item) }, icon('edit')),
+        isPhone(tel) ? el('a', { class: 'icon-btn sm', href: waLink(tel, ''), target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'WhatsApp' }, icon('msg')) : null)));
+  return card;
+}
+
+async function changeStatus(item, sel, card) {
+  const old = str(item.situacao), novo = sel.value;
+  if (!item.rowId || !item.sheetName) { sel.value = old; return toast('Registro sem identificação de linha.', 'error'); }
+  sel.disabled = true;
+  try {
+    await must(api.post({ action: 'updateStatus', rowId: str(item.rowId), sheetName: str(item.sheetName), newStatus: novo }));
+    item.situacao = novo;
+    card.className = `card appt s-${statusInfo(novo).tone}`;
+    toast('Status atualizado.', 'success');
+    renderAgendaChipsOnly();
+  } catch (e) {
+    sel.value = old;
+    toast(e.message, 'error');
+  } finally {
+    sel.disabled = false;
+  }
+}
+function renderAgendaChipsOnly() {
+  const items = S.agenda.items;
+  $$('#a-chips .chip').forEach((c, i) => { const b = c.querySelector('b'); if (b) b.textContent = String(items.filter(a => FILTROS[i].test(str(a.situacao))).length); });
+}
+
+function openEdit(item) {
+  S.editing = item;
+  byId('e-jovem').value = str(item.jovem);
+  byId('e-resp').value = str(item.responsavel);
+  byId('e-data').value = anyToBR(item.data) || toBR(S.agenda.date);
+  byId('e-hora').value = normTime(item.horario);
+  byId('e-tel-resp').value = str(item.telefone_resp);
+  byId('e-tel-jovem').value = str(item.telefone_jovem);
+  byId('e-local').value = UNIDADES[str(item.local)] ? str(item.local) : 'Centro';
+  $$('#edit-form .invalid').forEach(i => i.classList.remove('invalid'));
+  byId('dlg-edit').showModal();
+}
+
+async function saveEdit(ev) {
+  ev.preventDefault();
+  const item = S.editing;
+  if (!item) return;
+  const jovem = cleanName(byId('e-jovem').value), data = str(byId('e-data').value), hora = normTime(byId('e-hora').value);
+  const telR = normPhone(byId('e-tel-resp').value), telJ = normPhone(byId('e-tel-jovem').value);
+  if (!markInvalid(byId('e-jovem'), jovem.length < 2)) return toast('Informe o jovem.', 'warning');
+  if (!markInvalid(byId('e-data'), !parseBR(data))) return toast('Data inválida (DD/MM/AAAA).', 'warning');
+  if (!markInvalid(byId('e-hora'), !isTime(hora))) return toast('Horário inválido.', 'warning');
+  if (!markInvalid(byId('e-tel-resp'), telR && !isPhone(telR))) return toast('Telefone do responsável inválido.', 'warning');
+  if (!markInvalid(byId('e-tel-jovem'), telJ && !isPhone(telJ))) return toast('Telefone do jovem inválido.', 'warning');
+  const payload = {
+    action: 'updateAppointment', rowId: str(item.rowId), sheetName: str(item.sheetName),
+    jovem, responsavel: cleanName(byId('e-resp').value), data, horario: hora,
+    telefone_resp: telR, telefone_jovem: telJ, local: byId('e-local').value
+  };
+  const btn = byId('e-save');
+  busy(btn, true, 'Salvando…');
+  try {
+    await must(api.post(payload));
+    Object.assign(item, { jovem: payload.jovem, responsavel: payload.responsavel, data, horario: hora, telefone_resp: telR, telefone_jovem: telJ, local: payload.local });
+    byId('dlg-edit').close();
+    toast('Agendamento atualizado.', 'success');
+    if (brToISO(data) !== toISO(S.agenda.date)) S.agenda.items = S.agenda.items.filter(x => x !== item);
+    renderAgenda();
+  } catch (e) { toast(e.message, 'error'); }
+  finally { busy(btn, false); }
+}
+
+/* ------------------------------------------------------------------ */
+/* Painel                                                              */
+/* ------------------------------------------------------------------ */
+function countBy(data) {
+  const s = a => str(a.situacao);
+  return {
+    total: data.length,
+    ok: data.filter(a => CONFIRMADOS.includes(s(a))).length,
+    canc: data.filter(a => CANCELADOS.includes(s(a)) || s(a) === 'NÃO ATENDEU').length,
+    pend: data.filter(a => !s(a)).length,
+    pux: data.filter(a => s(a) === 'PUXADA').length,
+    reag: data.filter(a => s(a) === 'REAGENDAR').length
+  };
+}
+const kpi = (v, l, c = '') => el('div', { class: 'kpi ' + c }, el('div', { class: 'kpi-v', text: String(v) }), el('div', { class: 'kpi-l', text: l }));
+
+async function loadPainel() {
+  byId('p-kpis').replaceChildren(loadingBox());
+  byId('p-amanha').textContent = '…';
+  const hoje = toISO(new Date()), prox = toISO(nextBusinessDay());
+  try {
+    const [today, amanha] = await Promise.all([fetchRange(hoje, hoje), fetchRange(prox, prox)]);
+    S.today = today;
+    const c = countBy(today);
+    byId('p-kpis').replaceChildren(
+      kpi(c.total, 'Total'), kpi(c.ok, 'Confirm.', 'c-ok'), kpi(c.pend, 'Pendentes', 'c-warn'),
+      kpi(c.pux, 'Puxadas', 'c-orng'), kpi(c.reag, 'Reagendar', 'c-info'), kpi(c.canc, 'Canc./N.A.', 'c-bad'));
+    const parts = [['ok', c.ok, 'Confirmados'], ['warn', c.pend, 'Pendentes'], ['orng', c.pux, 'Puxadas'], ['info', c.reag, 'Reagendar'], ['bad', c.canc, 'Cancelados / não atendeu']];
+    const other = c.total - parts.reduce((s, p) => s + p[1], 0);
+    if (other > 0) parts.push(['gray', other, 'Outros']);
+    byId('p-bar').replaceChildren(...parts.filter(p => p[1]).map(p => el('div', { class: 'bg-' + p[0], style: { width: (p[1] / Math.max(1, c.total) * 100) + '%' }, title: p[2] })));
+    byId('p-legend').replaceChildren(...parts.filter(p => p[1]).map(p => el('span', {}, el('i', { class: 'bg-' + p[0] }), `${p[2]}: ${p[1]}`)));
+    byId('p-total-label').textContent = isAdmin() ? 'toda a equipe' : 'seus agendamentos';
+    byId('p-amanha').textContent = String(amanha.length);
+    const meta = S.metas.diaria * (isAdmin() ? Math.max(1, new Set(today.map(a => a.operador)).size) : 1);
+    byId('p-meta').textContent = meta ? `${c.total} / ${meta}` : 'não definida';
+    byId('p-meta-bar').style.width = meta ? Math.min(100, c.total / meta * 100) + '%' : '0%';
+  } catch (e) {
+    byId('p-kpis').replaceChildren(el('div', { class: 'empty', text: e.message }));
+    byId('p-amanha').textContent = '?';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* PIN                                                                 */
+/* ------------------------------------------------------------------ */
+function openPin(targetId) {
+  S.pinTarget = targetId || null; // null = meu PIN
+  const own = !targetId;
+  byId('pin-title').textContent = own ? 'Trocar meu PIN' : `PIN de ${targetId}`;
+  byId('pin-atual-wrap').hidden = !own;
+  const op = targetId ? opById(targetId) : null;
+  byId('pin-remove').hidden = own || !(op && op.temPin);
+  ['pin-atual', 'pin-novo', 'pin-novo2'].forEach(id => { byId(id).value = ''; byId(id).classList.remove('invalid'); });
+  byId('dlg-pin').showModal();
+}
+async function savePin(ev) {
+  ev.preventDefault();
+  const novo = byId('pin-novo').value, novo2 = byId('pin-novo2').value;
+  if (!markInvalid(byId('pin-novo'), novo.length < 4)) return toast('O PIN precisa de pelo menos 4 caracteres.', 'warning');
+  if (!markInvalid(byId('pin-novo2'), novo !== novo2)) return toast('Os PINs não conferem.', 'warning');
+  const btn = byId('pin-save');
+  busy(btn, true, 'Salvando…');
+  try {
+    if (!S.pinTarget) {
+      const j = await must(api.post({ action: 'trocarMeuPin', pinAtual: byId('pin-atual').value, pinNovo: novo }));
+      if (j.token) { S.session.token = j.token; S.session.exp = j.expira; store.set(KEYS.session, S.session); }
+    } else {
+      await must(api.post({ action: 'definirPin', usuario: S.pinTarget, pin: novo }));
+      const op = opById(S.pinTarget); if (op) op.temPin = true;
+      renderEquipe();
+    }
+    byId('dlg-pin').close();
+    toast('PIN salvo.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+  finally { busy(btn, false); }
+}
+async function removePin() {
+  if (!S.pinTarget || !(await confirmar('Remover PIN?', `${S.pinTarget} poderá entrar sem PIN (se a configuração permitir).`, 'Remover'))) return;
+  try {
+    await must(api.post({ action: 'removerPin', usuario: S.pinTarget }));
+    const op = opById(S.pinTarget); if (op) op.temPin = false;
+    byId('dlg-pin').close();
+    renderEquipe();
+    toast('PIN removido.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+/* ------------------------------------------------------------------ */
+/* Gerência                                                            */
+/* ------------------------------------------------------------------ */
+function periodRange() {
+  const t = new Date();
+  const p = S.admin.period;
+  if (p === 'semana') return [addDays(t, -6), t, 'semanal'];
+  if (p === 'mes') return [addDays(t, -29), t, 'mensal'];
+  if (p === 'custom') return [S.admin.start, S.admin.end, 'custom'];
+  return [t, t, 'diaria'];
+}
+
+let adminSeq = 0;
+async function loadAdmin() {
+  if (!isAdmin()) return;
+  const seq = ++adminSeq;
+  const [s, e] = periodRange();
+  if (!s || !e) return;
+  byId('ad-kpis').replaceChildren(loadingBox('Carregando período…'));
+  byId('ad-tab-ranking').replaceChildren();
+  try {
+    const data = await fetchRange(toISO(s), toISO(e));
+    if (seq !== adminSeq) return;
+    S.admin.data = data;
+    renderAdmin();
+  } catch (err) {
+    if (seq !== adminSeq) return;
+    byId('ad-kpis').replaceChildren(el('div', { class: 'empty', text: err.message }));
+  }
+}
+
+function renderAdmin() {
+  const data = S.admin.data;
+  const c = countBy(data);
+  const taxa = c.total ? Math.round(c.ok / c.total * 100) : 0;
+  const ativos = new Set(data.map(a => a.operador)).size;
+  const kp = byId('ad-kpis');
+  kp.classList.add('k4');
+  kp.replaceChildren(kpi(c.total, 'Total'), kpi(c.ok, 'Confirmados', 'c-ok'), kpi(taxa + '%', 'Taxa', S.metas.taxa && taxa < S.metas.taxa ? 'c-bad' : 'c-info'), kpi(ativos, 'Operadores ativos'));
+  renderRanking();
+  renderEquipe();
+  renderRegistros();
+}
+
+function metaDoPeriodo() {
+  const [s, e, tipo] = periodRange();
+  if (tipo === 'diaria') return S.metas.diaria;
+  if (tipo === 'semanal') return S.metas.semanal || S.metas.diaria * 6;
+  if (tipo === 'mensal') return S.metas.mensal || S.metas.diaria * 26;
+  const dias = Math.round((parseISO(toISO(e)) - parseISO(toISO(s))) / 86400000) + 1;
+  return S.metas.diaria * dias;
+}
+
+function renderRanking() {
+  const box = byId('ad-tab-ranking');
+  const rm = {};
+  S.admin.data.forEach(a => {
+    const id = a.operador || '?';
+    rm[id] = rm[id] || { id, total: 0, ok: 0, canc: 0 };
+    rm[id].total++;
+    if (CONFIRMADOS.includes(str(a.situacao))) rm[id].ok++;
+    if (CANCELADOS.includes(str(a.situacao))) rm[id].canc++;
+  });
+  const meta = metaDoPeriodo();
+  const rows = Object.values(rm).sort((a, b) => b.ok - a.ok || b.total - a.total);
+  box.replaceChildren();
+  if (!rows.length) { box.append(el('div', { class: 'empty', text: 'Nenhum agendamento no período.' })); return; }
+  rows.forEach((r, i) => {
+    const op = opById(r.id) || { nome: r.id, cor: '#64748b' };
+    const taxa = r.total ? Math.round(r.ok / r.total * 100) : 0;
+    const bar = el('div', { style: { width: taxa + '%', background: safeColor(op.cor) } });
+    box.append(el('div', { class: 'card rank' },
+      el('div', { class: 'rank-pos', text: ['🥇', '🥈', '🥉'][i] || `${i + 1}º` }),
+      el('div', { class: 'rank-body' },
+        el('div', { class: 'rank-name', text: op.nome }),
+        el('div', { class: 'rank-sub' }, `${r.ok} conf. · ${r.canc} canc. · ${r.total} total`,
+          meta ? el('span', { class: 'badge ' + (r.total >= meta ? 't-ok' : 't-warn'), style: { marginLeft: '6px' }, text: r.total >= meta ? 'meta ✓' : `faltam ${meta - r.total}` }) : null),
+        el('div', { class: 'progress' }, bar)),
+      el('div', { class: 'rank-rate', style: { color: safeColor(op.cor) }, text: taxa + '%' })));
+  });
+}
+
+function avatarFor(op, cls = '') {
+  const fotos = store.get(KEYS.fotos, {});
+  const a = el('div', { class: 'avatar ' + cls, style: { background: safeColor(op.cor) } });
+  const src = fotos[op.id];
+  if (typeof src === 'string' && /^data:image\/(png|jpe?g|webp);base64,/.test(src)) a.append(el('img', { src, alt: '' }));
+  else a.textContent = (op.id || '?').charAt(0);
+  return a;
+}
+
+function renderEquipe() {
+  const box = byId('ad-ops');
+  if (!box) return;
+  box.replaceChildren();
+  const stats = {};
+  S.admin.data.forEach(a => { stats[a.operador] = stats[a.operador] || { t: 0, ok: 0 }; stats[a.operador].t++; if (CONFIRMADOS.includes(str(a.situacao))) stats[a.operador].ok++; });
+  S.ops.slice().sort((a, b) => a.id.localeCompare(b.id, 'pt-BR')).forEach(op => {
+    const st = stats[op.id] || { t: 0, ok: 0 };
+    box.append(el('div', { class: 'card op-row' },
+      avatarFor(op),
+      el('div', { class: 'rank-body' },
+        el('div', { class: 'rank-name', text: op.nome }),
+        el('div', { class: 'rank-sub' }, `${op.id} · ${op.cargo || 'Operador'} · ${st.t} no período`,
+          el('span', { class: 'badge ' + (op.temPin ? 't-ok' : 't-gray'), style: { marginLeft: '6px' }, text: op.temPin ? 'PIN' : 'sem PIN' }))),
+      el('div', { class: 'row' },
+        el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Definir PIN', onclick: () => openPin(op.id) }, icon('key')),
+        el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Editar', onclick: () => openOp(op.id) }, icon('edit')),
+        el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Excluir', onclick: () => deleteOp(op.id) }, icon('trash')))));
+  });
+}
+
+function renderRegistros() {
+  const q = norm(byId('ad-search').value);
+  const rows = S.admin.data
+    .filter(a => !q || norm([a.jovem, a.responsavel, a.operador, a.situacao, a.data].join(' ')).includes(q))
+    .sort((a, b) => (brToISO(anyToBR(b.data)) || '').localeCompare(brToISO(anyToBR(a.data)) || '') || str(a.horario).localeCompare(str(b.horario)));
+  const show = rows.slice(0, 200);
+  byId('ad-count').textContent = rows.length > show.length ? `${show.length} de ${rows.length} registros` : `${rows.length} registro(s)`;
+  byId('ad-rows').replaceChildren(...show.map(a => {
+    const st = statusInfo(a.situacao);
+    return el('div', { class: 'card reg' },
+      el('div', { class: 'reg-name', text: str(a.jovem) || 'Sem nome' }),
+      el('div', { class: 'reg-sub', text: `${anyToBR(a.data)} · ${str(a.horario)} · ${a.operador}` }),
+      el('span', { class: 'badge t-' + st.tone, text: st.label }));
+  }));
+}
+
+/* Exportação CSV (protegida contra injeção de fórmula no Excel) */
+function exportCSV() {
+  if (!S.admin.data.length) return toast('Sem dados para exportar.', 'warning');
+  const cols = [['data', 'Data'], ['horario', 'Horário'], ['operador', 'Operador'], ['jovem', 'Jovem'], ['responsavel', 'Responsável'], ['telefone_resp', 'Tel. responsável'], ['telefone_jovem', 'Tel. jovem'], ['local', 'Unidade'], ['situacao', 'Status']];
+  const cell = v => { let s = str(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const lines = [cols.map(c => cell(c[1])).join(';')].concat(S.admin.data.map(a => cols.map(([k]) => cell(k === 'data' ? anyToBR(a[k]) : a[k])).join(';')));
+  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = el('a', { href: url, download: `agendamentos_centro_${toISO(new Date())}.csv` });
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast('CSV exportado.', 'success');
+}
+
+/* Operadores */
+let pendingPhoto; // undefined = sem mudança, '' = remover, string = nova foto
+function openOp(id) {
+  const op = id ? opById(id) : null;
+  S.editingOp = id || null;
+  pendingPhoto = undefined;
+  byId('op-title').textContent = op ? 'Editar operador' : 'Novo operador';
+  byId('op-id').value = op ? op.id : '';
+  byId('op-id').disabled = !!op;
+  byId('op-nome').value = op ? op.nome : '';
+  byId('op-tel').value = op ? str(op.telefone) : '';
+  byId('op-nasc').value = op ? str(op.nascimento) : '';
+  byId('op-email').value = op ? str(op.email) : '';
+  byId('op-end').value = op ? str(op.endereco) : '';
+  byId('op-cargo').value = op && ['Operador', 'Gerente', 'Supervisor', 'Coordenação'].includes(op.cargo) ? op.cargo : 'Operador';
+  byId('op-cor').value = op ? safeColor(op.cor) : '#2563eb';
+  refreshOpPhoto();
+  $$('#op-form .invalid').forEach(i => i.classList.remove('invalid'));
+  byId('dlg-op').showModal();
+}
+function refreshOpPhoto() {
+  const id = byId('op-id').value.trim().toUpperCase() || '?';
+  const fotos = store.get(KEYS.fotos, {});
+  const src = pendingPhoto !== undefined ? pendingPhoto : fotos[S.editingOp || ''];
+  const box = byId('op-photo');
+  box.style.background = safeColor(byId('op-cor').value);
+  box.replaceChildren();
+  if (src && /^data:image\/(png|jpe?g|webp);base64,/.test(src)) box.append(el('img', { src, alt: '' }));
+  else box.textContent = id.charAt(0);
+  byId('op-photo-clear').hidden = !src;
+}
+function onPhoto(ev) {
+  const f = ev.target.files[0];
+  ev.target.value = '';
+  if (!f) return;
+  if (!/^image\/(png|jpeg|webp)$/.test(f.type)) return toast('Use PNG, JPG ou WEBP.', 'warning');
+  if (f.size > 3 * 1024 * 1024) return toast('Imagem muito grande (máx. 3 MB).', 'warning');
+  const img = new Image();
+  const url = URL.createObjectURL(f);
+  img.onload = () => {
+    const size = 160, cv = document.createElement('canvas');
+    cv.width = cv.height = size;
+    const s = Math.min(img.width, img.height);
+    cv.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+    pendingPhoto = cv.toDataURL('image/jpeg', 0.8);
+    URL.revokeObjectURL(url);
+    refreshOpPhoto();
+  };
+  img.onerror = () => { URL.revokeObjectURL(url); toast('Imagem inválida.', 'warning'); };
+  img.src = url;
+}
+
+async function saveOp(ev) {
+  ev.preventDefault();
+  const id = byId('op-id').value.trim().toUpperCase().replace(/\s+/g, ' ');
+  const nome = cleanName(byId('op-nome').value);
+  const tel = normPhone(byId('op-tel').value);
+  const email = str(byId('op-email').value);
+  const nasc = str(byId('op-nasc').value);
+  if (!markInvalid(byId('op-id'), !/^[A-ZÀ-Ú0-9][A-ZÀ-Ú0-9 _-]{1,29}$/.test(id))) return toast('Apelido inválido (2–30 letras/números).', 'warning');
+  if (!markInvalid(byId('op-nome'), nome.length < 2)) return toast('Informe o nome completo.', 'warning');
+  if (!S.editingOp && opById(id)) { markInvalid(byId('op-id'), true); return toast('Já existe esse apelido.', 'warning'); }
+  if (!markInvalid(byId('op-tel'), tel && !isPhone(tel))) return toast('Telefone inválido.', 'warning');
+  if (!markInvalid(byId('op-email'), email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return toast('E-mail inválido.', 'warning');
+  if (!markInvalid(byId('op-nasc'), nasc && !parseBR(nasc))) return toast('Nascimento inválido (DD/MM/AAAA).', 'warning');
+
+  const data = { id, nome, cor: safeColor(byId('op-cor').value), telefone: tel, nascimento: nasc, email, endereco: cleanName(byId('op-end').value).slice(0, 160), cargo: byId('op-cargo').value };
+  const btn = byId('op-save');
+  busy(btn, true, 'Salvando…');
+  try {
+    await must(api.post({ action: 'saveOperador', apelido: id, nome, telefone: tel, nascimento: nasc, email, endereco: data.endereco, cargo: data.cargo, cor: data.cor, horario_cadastro: new Date().toLocaleString('pt-BR'), unidade: CONFIG.UNIDADE }));
+    const existing = opById(id);
+    if (existing) Object.assign(existing, data); else S.ops.push({ ...data, temPin: false });
+    if (pendingPhoto !== undefined) {
+      const fotos = store.get(KEYS.fotos, {});
+      if (pendingPhoto) fotos[id] = pendingPhoto; else delete fotos[id];
+      store.set(KEYS.fotos, fotos);
+    }
+    byId('dlg-op').close();
+    fillAssinatura();
+    renderEquipe();
+    toast('Operador salvo na planilha.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+  finally { busy(btn, false); }
+}
+
+async function deleteOp(id) {
+  const op = opById(id);
+  if (!op) return;
+  if (id === S.session.user) return toast('Você não pode excluir a si mesmo.', 'warning');
+  if (!(await confirmar('Excluir operador?', `${op.nome} (${op.id}) será removido da planilha de equipe. Os agendamentos já lançados continuam.`, 'Excluir'))) return;
+  try {
+    await must(api.post({ action: 'deleteOperador', apelido: id, unidade: CONFIG.UNIDADE }));
+    S.ops = S.ops.filter(o => o.id !== id);
+    const fotos = store.get(KEYS.fotos, {}); delete fotos[id]; store.set(KEYS.fotos, fotos);
+    renderEquipe(); fillAssinatura();
+    toast('Operador excluído.', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+/* Metas */
+function openMetas() {
+  byId('meta-diaria').value = S.metas.diaria || '';
+  byId('meta-semanal').value = S.metas.semanal || '';
+  byId('meta-mensal').value = S.metas.mensal || '';
+  byId('meta-taxa').value = S.metas.taxa || '';
+  byId('dlg-metas').showModal();
+}
+function saveMetas(ev) {
+  ev.preventDefault();
+  const n = (id, max) => Math.max(0, Math.min(max, parseInt(byId(id).value, 10) || 0));
+  S.metas = { diaria: n('meta-diaria', 999), semanal: n('meta-semanal', 9999), mensal: n('meta-mensal', 99999), taxa: n('meta-taxa', 100) };
+  store.set(KEYS.metas, S.metas);
+  byId('dlg-metas').close();
+  if (S.admin.data.length) renderAdmin();
+  toast('Metas salvas neste aparelho.', 'success');
+}
+
+/* ------------------------------------------------------------------ */
+/* Eventos                                                             */
+/* ------------------------------------------------------------------ */
+function maskDate(input) {
+  let v = input.value.replace(/\D/g, '').slice(0, 8);
+  if (v.length > 4) v = `${v.slice(0, 2)}/${v.slice(2, 4)}/${v.slice(4)}`;
+  else if (v.length > 2) v = `${v.slice(0, 2)}/${v.slice(2)}`;
+  input.value = v;
+}
+
+function bind() {
+  byId('login-form').addEventListener('submit', doLogin);
+  byId('login-user').addEventListener('change', onLoginUserChange);
+  byId('login-theme').addEventListener('click', toggleTheme);
+  byId('btn-theme').addEventListener('click', toggleTheme);
+  byId('btn-logout').addEventListener('click', logout);
+  $$('.nav-item').forEach(b => b.addEventListener('click', () => go(b.dataset.page)));
+
+  const un = byId('unidade');
+  un.value = UNIDADES[store.get(KEYS.unidade)] ? store.get(KEYS.unidade) : 'Centro';
+  un.addEventListener('change', () => { store.set(KEYS.unidade, un.value); byId('m-local').value = un.value; byId('t-local').value = un.value; });
+  byId('m-local').value = un.value;
+  byId('t-local').value = un.value;
+
+  $$('#mode-tabs .seg-btn').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $$('#r-quando .seg-btn').forEach(b => b.addEventListener('click', () => setWhen(b.dataset.when)));
+  byId('panel-rapido').addEventListener('submit', submitRapido);
+  byId('r-clear').addEventListener('click', clearRapido);
+
+  byId('c-add-amanha').addEventListener('click', () => addDraft(false));
+  byId('c-add-hoje').addEventListener('click', () => addDraft(true));
+  $$('[data-gen]').forEach(b => b.addEventListener('click', () => generateMessages(b.dataset.gen)));
+
+  byId('t-analisar').addEventListener('click', analisarTexto);
+  byId('t-limpar').addEventListener('click', limparTexto);
+  byId('t-preview').addEventListener('submit', submitTexto);
+  byId('panel-mensagem').addEventListener('submit', submitMensagem);
+
+  $$('#a-days .seg-btn').forEach(b => b.addEventListener('click', () => { S.agenda.date = addDays(new Date(), +b.dataset.days); loadAgenda(); }));
+  byId('a-date').addEventListener('change', e => { const d = parseISO(e.target.value); if (d) { S.agenda.date = d; loadAgenda(); } });
+  byId('a-refresh').addEventListener('click', loadAgenda);
+  let t;
+  byId('a-search').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { S.agenda.search = e.target.value; renderAgenda(); }, 150); });
+  byId('edit-form').addEventListener('submit', saveEdit);
+
+  byId('p-refresh').addEventListener('click', loadPainel);
+  byId('p-pin').addEventListener('click', () => openPin(null));
+  byId('pin-form').addEventListener('submit', savePin);
+  byId('pin-remove').addEventListener('click', removePin);
+
+  $$('#ad-period .seg-btn').forEach(b => b.addEventListener('click', () => {
+    $$('#ad-period .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    S.admin.period = b.dataset.period;
+    byId('ad-custom').hidden = b.dataset.period !== 'custom';
+    if (b.dataset.period !== 'custom') loadAdmin();
+    else { byId('ad-start').value ||= toISO(addDays(new Date(), -6)); byId('ad-end').value ||= toISO(new Date()); }
+  }));
+  byId('ad-go').addEventListener('click', () => {
+    const s = parseISO(byId('ad-start').value), e = parseISO(byId('ad-end').value);
+    if (!s || !e) return toast('Escolha as duas datas.', 'warning');
+    if (s > e) return toast('A data inicial deve vir antes da final.', 'warning');
+    if ((e - s) / 86400000 > 92) return toast('Máximo de 93 dias por consulta.', 'warning');
+    S.admin.start = s; S.admin.end = e;
+    loadAdmin();
+  });
+  $$('#ad-tabs .tab').forEach(b => b.addEventListener('click', () => {
+    $$('#ad-tabs .tab').forEach(x => x.classList.toggle('active', x === b));
+    ['ranking', 'equipe', 'registros'].forEach(k => { byId('ad-tab-' + k).hidden = k !== b.dataset.tab; });
+  }));
+  byId('ad-search').addEventListener('input', () => renderRegistros());
+  byId('ad-export').addEventListener('click', exportCSV);
+  byId('ad-metas').addEventListener('click', openMetas);
+  byId('metas-form').addEventListener('submit', saveMetas);
+  byId('ad-add-op').addEventListener('click', () => openOp(null));
+  byId('ad-sync-op').addEventListener('click', () => loadOperadores(true));
+  byId('op-form').addEventListener('submit', saveOp);
+  byId('op-photo-input').addEventListener('change', onPhoto);
+  byId('op-photo-clear').addEventListener('click', () => { pendingPhoto = ''; refreshOpPhoto(); });
+  byId('op-cor').addEventListener('input', refreshOpPhoto);
+  byId('op-id').addEventListener('input', refreshOpPhoto);
+
+  // Fechar diálogos
+  $$('dialog [data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+  $$('dialog').forEach(d => d.addEventListener('click', e => {
+    if (e.target !== d) return;
+    const r = d.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
+  }));
+
+  // Máscara de data nos campos de texto DD/MM/AAAA
+  document.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.mask === 'date') maskDate(e.target); });
+  // Telefones: formata ao sair do campo
+  document.addEventListener('focusout', e => {
+    const i = e.target;
+    if (i.tagName === 'INPUT' && i.type === 'tel' && i.value) { const n = normPhone(i.value); if (isPhone(n)) i.value = fmtPhone(n); }
+  });
+
+  // Sessão expira enquanto o app está aberto
+  setInterval(() => { if (S.session && Date.now() > S.session.exp) sessionExpired('Sua sessão expirou. Entre novamente.'); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.session) { updateProxLabel(); if (Date.now() > S.session.exp) sessionExpired(); } });
+
+  window.addEventListener('error', e => console.error('Erro:', e.message, e.filename, e.lineno));
+  window.addEventListener('unhandledrejection', e => console.error('Promessa rejeitada:', e.reason));
+}
+
+/* ------------------------------------------------------------------ */
+/* Início                                                              */
+/* ------------------------------------------------------------------ */
+function init() {
+  bind();
+  loadDrafts();
+  S.metas = Object.assign(S.metas, store.get(KEYS.metas, {}));
+  const sess = store.get(KEYS.session);
+  if (sess && sess.token && sess.exp > Date.now() && sess.user) {
+    S.session = sess;
+    // Busca a lista de equipe pública em segundo plano (nomes/cores)
+    api.get('authInfo', {}, 15000).then(info => { if (info && info.auth) { S.authInfo = info; loadOperadores(); } }).catch(() => {});
+    enterApp();
+  } else {
+    store.del(KEYS.session);
+    showLogin();
+  }
+}
+init();
+})();

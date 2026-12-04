@@ -17,7 +17,10 @@ var ABA_BRUTA = 'LANÇAMENTOS_BRUTOS';
 var TZ = 'America/Sao_Paulo';
 
 var SEG = {
-  EXIGIR_LOGIN: true,          // toda chamada precisa de login
+  // ⚠️ MODO TRANSIÇÃO: com false, o SITE ANTIGO continua funcionando junto com o novo
+  // (ninguém fica sem lançar durante a troca). Quando todo mundo estiver no site
+  // novo, troque para true e publique uma Nova versão — só aí a segurança fica completa.
+  EXIGIR_LOGIN: false,
   EXIGIR_PIN_TODOS: false,     // false = só gerência e quem cadastrou PIN digitam PIN
   ADMINS: ['RAIANE', 'WELKER'],// gerência: vê tudo, gerencia equipe e PINs
   SESSAO_HORAS: 12,
@@ -60,6 +63,7 @@ function configurarSeguranca() {
   Logger.log('✅ Planilha OK. PINs definidos agora para: ' + (feitos.join(', ') || '(nenhum)'));
   if (semPin.length) Logger.log('⚠️ Gerência ainda SEM PIN (não vai conseguir entrar): ' + semPin.join(', '));
   Logger.log('👉 Agora apague os PINs de PINS_INICIAIS e salve o arquivo.');
+  if (!SEG.EXIGIR_LOGIN) Logger.log('ℹ️ Modo transição ATIVO (EXIGIR_LOGIN: false): o site antigo continua funcionando. Lembre de trocar para true depois.');
 }
 
 /** Derruba TODAS as sessões abertas (todo mundo precisa entrar de novo). */
@@ -205,8 +209,7 @@ function rotearGet_(params) {
 function saveAppointment(data) {
   try {
     if (!data.jovem || !data.responsavel || !data.data || !data.horario || !data.assistente) throw new Error('Campos obrigatórios faltando');
-    if (!/^\d{2}\/\d{2}\/\d{4}$/.test(String(data.data))) throw new Error('Data inválida (use DD/MM/AAAA): ' + data.data);
-    if (!/^\d{1,2}:\d{2}$/.test(String(data.horario))) throw new Error('Horário inválido: ' + data.horario);
+    if (!/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(String(data.data))) throw new Error('Data inválida (use DD/MM/AAAA): ' + data.data);
 
     var puxada = data.isPuxada === true || data.isPuxada === 'true';
     var sheetName = getSheetNameFromDate(data.data);
@@ -275,8 +278,7 @@ function updateStatus(data) {
 
 function updateAppointment(data) {
   try {
-    if (data.data && !/^\d{2}\/\d{2}\/\d{4}$/.test(String(data.data))) throw new Error('Data inválida (use DD/MM/AAAA).');
-    if (data.horario && !/^\d{1,2}:\d{2}$/.test(String(data.horario))) throw new Error('Horário inválido.');
+    if (data.data && !/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(String(data.data))) throw new Error('Data inválida (use DD/MM/AAAA).');
     var spreadsheet = planilha_();
     var sheet = abaMensal_(spreadsheet, data.sheetName);
     var rowId = localizarLinha_(sheet, data.rowId, data.codigo);
@@ -740,7 +742,7 @@ function authInfo_() {
     if (vistos[id]) return;
     usuarios.push({ id: id, nome: id, cor: '#64748b', cargo: 'Gerência', temPin: !!props.getProperty('PIN_' + id), admin: true });
   });
-  return { status: 'success', auth: true, versao: 2, exigirPinTodos: SEG.EXIGIR_PIN_TODOS, usuarios: usuarios };
+  return { status: 'success', auth: true, versao: 2, exigirLogin: SEG.EXIGIR_LOGIN, exigirPinTodos: SEG.EXIGIR_PIN_TODOS, usuarios: usuarios };
 }
 
 function login_(corpo) {

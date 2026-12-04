@@ -218,8 +218,12 @@ async function request(url, opts, timeout = CONFIG.TIMEOUT_MS) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const res = await fetch(url, { ...opts, signal: ctrl.signal, redirect: 'follow', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
-    const text = await res.text();
+    let text;
+    if (window.IJ_DEMO) text = await window.IJ_DEMO.request(url, opts); // modo demonstração (?demo=1)
+    else {
+      const res = await fetch(url, { ...opts, signal: ctrl.signal, redirect: 'follow', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+      text = await res.text();
+    }
     let json;
     try { json = JSON.parse(text); } catch (_) { throw new ApiError('Resposta inválida do servidor. Confira a implantação do Apps Script.', 'BAD_RESPONSE'); }
     if (json && json.code === 'AUTH') { sessionExpired(json.message); throw new ApiError(json.message || 'Sessão expirada.', 'AUTH'); }

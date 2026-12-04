@@ -5,13 +5,32 @@ Site: https://horizontetele.github.io/AplicativoAgendamentoCentro/
 | Arquivo | O que é |
 |---|---|
 | `index.html`, `app.css`, `app.js` | O site (telas, visual e funcionamento) |
+| `demo.js`, `demo.html` | Modo demonstração, com dados de exemplo e sem tocar na planilha |
 | `apps-script/Codigo.gs` | O código do Apps Script, para colar no editor do Google |
 
 ---
 
-## 🛠️ Como atualizar o Apps Script (10 minutos)
+## 🧪 Testar antes, sem mexer na planilha
 
-> **Ordem importante:** primeiro o Apps Script, depois o site. O site novo não funciona com o script antigo.
+Abra o site com `?demo=1` no fim do endereço (ou abra `demo.html`). Aparece uma faixa roxa de **MODO DEMONSTRAÇÃO**:
+- os dados são de exemplo;
+- nada vai para a planilha;
+- o PIN da gerência é `1234`;
+- o botão **Recomeçar** apaga os testes.
+
+## 🔄 Troca sem ninguém parar de lançar
+
+O `Codigo.gs` vem em **modo transição** (`EXIGIR_LOGIN: false`): ele aceita o site antigo **e** o novo ao mesmo tempo.
+
+| Etapa | O que acontece |
+|---|---|
+| 1. Você instala o Codigo.gs | O site antigo continua funcionando normalmente |
+| 2. O site novo é publicado | Quem atualizar a página já pega o novo; quem estiver com o antigo aberto continua lançando |
+| 3. Depois de 1 ou 2 dias, troque `EXIGIR_LOGIN: false` para `true` e publique uma **Nova versão** | O site antigo para de funcionar e a segurança fica completa |
+
+> Enquanto estiver em `false`, quem tiver o link do script ainda consegue gravar sem login, como hoje. Não esqueça a etapa 3.
+
+## 🛠️ Como atualizar o Apps Script (10 minutos)
 
 ### Passo 1: guarde uma cópia do código atual (segurança)
 No Apps Script, aperte **Ctrl+A** e **Ctrl+C** e cole num bloco de notas. Se algo der errado, é só colar de volta.
@@ -43,6 +62,9 @@ O link `/exec` continua o mesmo.
 
 ### Passo 7: publique o site
 Depois de tudo isso, avise quem cuida do GitHub para mesclar a atualização do site no `main`.
+
+### Passo 8 (1 ou 2 dias depois): ligue a segurança completa
+No Apps Script, troque `EXIGIR_LOGIN: false` por `EXIGIR_LOGIN: true`, salve e faça **Implantar → Gerenciar implantações → ✏️ → Nova versão → Implantar**.
 
 ---
 
@@ -76,6 +98,7 @@ Depois de tudo isso, avise quem cuida do GitHub para mesclar a atualização do 
 
 | Opção | Padrão | Efeito |
 |---|---|---|
+| `EXIGIR_LOGIN` | `false` | `false` = modo transição (o site antigo funciona). `true` = só o site novo, com login |
 | `EXIGIR_PIN_TODOS` | `false` | `true` = todo operador precisa de PIN |
 | `ADMINS` | `RAIANE, WELKER` | Quem é gerência |
 | `SESSAO_HORAS` | `12` | Por quanto tempo o login vale |

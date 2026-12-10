@@ -79,12 +79,14 @@ const S = {
   drafts: [],
   agenda: { date: new Date(), items: [], filter: '', search: '' },
   today: [],
-  admin: { period: 'hoje', start: null, end: null, data: [], tab: 'ranking' },
+  admin: { period: 'hoje', start: null, end: null, data: [], all: [], prev: null, pend: [], amanha: 0, from: '', drill: null, metric: 'visitas', hm: 'hora', tab: 'equipe' },
+  pres: { day: '0', filter: 'falta', q: '', extra: null },
+  ficha: null,
   metas: { diaria: 0, semanal: 0, mensal: 0, taxa: 0 },
   editing: null,
   editingOp: null,
   pinTarget: null,
-  conv: { status: '', op: '', q: '' }
+  conv: { stage: 'conf', status: null, op: '', q: '' }
 };
 
 /* ------------------------------------------------------------------ */
@@ -477,6 +479,8 @@ function enterApp() {
   byId('me-name').textContent = S.session.user;
   byId('me-role').hidden = !isAdmin();
   byId('nav-admin').hidden = !isAdmin();
+  // Gestão: Painel e Gerência viram uma tela só (Gerência)
+  $('.nav-item[data-page="painel"]').hidden = isAdmin();
   S.ops = OPERADORES_PADRAO.slice();
   if (S.authInfo && S.authInfo.usuarios && S.authInfo.usuarios.length) {
     S.ops = S.authInfo.usuarios.map(u => ({ id: u.id, nome: u.nome, cor: safeColor(u.cor), cargo: u.cargo, temPin: u.temPin }));
@@ -527,6 +531,7 @@ function fillAssinatura() {
 const PAGES = ['agendar', 'agenda', 'painel', 'admin'];
 function go(page) {
   if (page === 'admin' && !isAdmin()) page = 'agendar';
+  if (page === 'painel' && isAdmin()) page = 'admin';
   const prev = S.page;
   S.page = page;
   $$('.page').forEach(p => { p.hidden = p.id !== 'page-' + page; });
@@ -536,7 +541,7 @@ function go(page) {
   window.scrollTo({ top: 0 });
   if (page === 'agenda') loadAgenda();
   if (page === 'painel') loadPainel();
-  if (page === 'admin') loadAdmin();
+  if (page === 'admin') { loadAdmin(); if (window.IJTour && window.IJTour.offerGestao) window.IJTour.offerGestao(); }
 }
 
 function setMode(mode) {
@@ -953,6 +958,11 @@ function appointmentCard(item) {
     type: 'button', class: 'icon-btn sm btn-confirm', 'aria-label': 'Confirmar', title: 'Confirmar',
     onclick: () => { sel.value = 'CONFIRMADA'; changeStatus(item, sel, card, btnOk); }
   }, icon('check')) : null;
+  // Presença: o próprio operador marca que a visita veio (dia de hoje ou anterior)
+  const btnVeio = precisaPresenca(item) ? el('button', {
+    type: 'button', class: 'btn btn-ok btn-sm btn-veio', 'aria-label': 'Marcar que já veio', title: 'Já veio',
+    onclick: () => { sel.value = 'JÁ VEIO'; changeStatus(item, sel, card, btnVeio); }
+  }, icon('door'), 'Já veio') : null;
   card.append(
     el('div', { class: 'appt-time', text: str(item.horario) || '--:--' }),
     el('div', { class: 'appt-body' },
@@ -963,6 +973,7 @@ function appointmentCard(item) {
         localOf(item) ? el('span', { text: localOf(item) }) : null),
       el('div', { class: 'appt-actions' },
         sel,
+        btnVeio,
         btnOk,
         el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Editar', onclick: () => openEdit(item) }, icon('edit')),
         isPhone(tel) ? el('a', { class: 'icon-btn sm', href: waLink(tel, ''), target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'WhatsApp' }, icon('msg')) : null)));
@@ -976,7 +987,10 @@ async function changeStatus(item, sel, card, fromBtn) {
   if (fromBtn) fromBtn.disabled = true;
   try {
     await must(api.post({ action: 'updateStatus', rowId: str(item.rowId), sheetName: str(item.sheetName), codigo: str(item.codigo), newStatus: novo }));
+    item._prev = old;
     item.situacao = novo;
+    syncItem(item);
+    refreshAdminSoon();
     const fresh = appointmentCard(item);
     if (card.isConnected) card.replaceWith(fresh);
     M.pop(fresh, 1.03);
@@ -1139,13 +1153,42 @@ async function removePin() {
 /* ------------------------------------------------------------------ */
 /* Gerência                                                            */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* Gerência (painel da gestão)                                         */
+/* ------------------------------------------------------------------ */
+const VISITAS = ['JÁ VEIO', 'MATRICULA'];          // visita = o jovem veio (matrícula também veio)
+const PEND_PRESENCA = ['', 'CONFIRMADA', 'PUXADA']; // dia passou e ninguém marcou se veio
+const sit = a => str(a.situacao);
+const isoOf = a => brToISO(anyToBR(a.data)) || '';
+const isConf = a => CONFIRMADOS.includes(sit(a));
+const isVisita = a => VISITAS.includes(sit(a));
+const isMat = a => sit(a) === 'MATRICULA';
+const hojeISO = () => toISO(new Date());
+const precisaPresenca = a => PEND_PRESENCA.includes(sit(a)) && !!isoOf(a) && isoOf(a) <= hojeISO();
+const daysBetween = (s, e) => Math.round((parseISO(toISO(e)) - parseISO(toISO(s))) / 86400000) + 1;
+const keyOf = a => `${str(a.sheetName)}|${str(a.rowId)}|${str(a.codigo)}`;
+const firstName = n => str(n).split(' ')[0];
+const pct = (a, b) => (b ? Math.round(a / b * 100) : 0);
+
 function periodRange() {
   const t = new Date();
   const p = S.admin.period;
+  if (p === 'ontem') { const y = addDays(t, -1); return [y, y, 'diaria']; }
   if (p === 'semana') return [addDays(t, -6), t, 'semanal'];
   if (p === 'mes') return [addDays(t, -29), t, 'mensal'];
   if (p === 'custom') return [S.admin.start, S.admin.end, 'custom'];
   return [t, t, 'diaria'];
+}
+/** Intervalo efetivo (com o "dia tocado" no gráfico, se houver). */
+function viewRange() {
+  if (S.admin.drill) { const d = parseISO(S.admin.drill); return [d, d]; }
+  const [s, e] = periodRange();
+  return [s, e];
+}
+function periodLabel() {
+  const [s, e] = viewRange();
+  if (!s || !e) return '';
+  return toISO(s) === toISO(e) ? `${weekday(s)}, ${toBR(s)}` : `${toBR(s)} a ${toBR(e)}`;
 }
 
 let adminSeq = 0;
@@ -1154,39 +1197,149 @@ async function loadAdmin() {
   const seq = ++adminSeq;
   const [s, e] = periodRange();
   if (!s || !e) return;
+  const n = daysBetween(s, e);
+  const comparar = n <= 180;
+  const from = comparar ? addDays(s, -n) : s;
+  // Uma busca para o período (+ anterior, para comparar) e outra para presença atrasada/amanhã, se precisar
+  const extraS = addDays(new Date(), -14), extraE = nextBusinessDay();
+  const ranges = [[toISO(from), toISO(e)]];
+  if (!(toISO(from) <= toISO(extraS) && toISO(e) >= toISO(extraE))) ranges.push([toISO(extraS), toISO(extraE)]);
   byId('ad-kpis').replaceChildren(loadingBox('Carregando período…'));
   byId('ad-tab-ranking').replaceChildren();
+  byId('ad-podium').replaceChildren();
   try {
-    const data = await fetchRange(toISO(s), toISO(e));
+    const parts = await Promise.all(ranges.map(([a, b]) => fetchRange(a, b)));
     if (seq !== adminSeq) return;
-    S.admin.data = data;
-    renderAdmin();
+    const seen = new Set(), all = [];
+    parts.flat().forEach(a => { const k = keyOf(a); if (!seen.has(k)) { seen.add(k); all.push(a); } });
+    S.admin.all = all;
+    S.admin.from = toISO(from);
+    S.admin.drill = null;
+    sliceAdmin();
+    renderAdmin(true);
   } catch (err) {
     if (seq !== adminSeq) return;
     byId('ad-kpis').replaceChildren(el('div', { class: 'empty', text: err.message }));
   }
 }
 
-function renderAdmin() {
+function sliceAdmin() {
+  const [s, e] = viewRange();
+  const si = toISO(s), ei = toISO(e);
+  const inR = (a, x, y) => { const d = isoOf(a); return d >= x && d <= y; };
+  S.admin.data = S.admin.all.filter(a => inR(a, si, ei));
+  const len = daysBetween(s, e);
+  const pS = toISO(addDays(s, -len)), pE = toISO(addDays(s, -1));
+  // "Hoje" ainda não terminou: comparar com ontem (completo) seria injusto
+  const soHoje = si === ei && si === hojeISO();
+  S.admin.prev = !soHoje && S.admin.from && S.admin.from <= pS ? S.admin.all.filter(a => inR(a, pS, pE)) : null;
+  const hoje = hojeISO(), lim = toISO(addDays(new Date(), -14));
+  S.admin.pend = S.admin.all.filter(a => { const d = isoOf(a); return d && d < hoje && d >= lim && PEND_PRESENCA.includes(sit(a)); });
+  S.admin.amanha = S.admin.all.filter(a => isoOf(a) === toISO(nextBusinessDay())).length;
+}
+
+function funil(data) {
+  return { total: data.length, conf: data.filter(isConf).length, vis: data.filter(isVisita).length, mat: data.filter(isMat).length };
+}
+
+function deltaEl(cur, prev) {
+  if (prev == null) return null;
+  if (!prev && !cur) return el('span', { class: 'delta', text: '=' });
+  if (!prev) return el('span', { class: 'delta up', text: '▲ novo' });
+  const d = Math.round((cur - prev) / prev * 100);
+  return el('span', { class: 'delta ' + (d > 0 ? 'up' : d < 0 ? 'down' : ''), title: `Antes: ${prev}`, text: d > 0 ? `▲ ${d}%` : d < 0 ? `▼ ${Math.abs(d)}%` : '=' });
+}
+
+function stageBtn(id, stage, v, label, rate, delta, cls) {
+  const num = el('div', { class: 'kpi-v', text: '0' });
+  M.countUp(num, v);
+  const b = el('button', { type: 'button', class: 'kpi kpi-btn ' + cls, id, 'aria-label': `${label}: ${v}. Ver lista` },
+    num, el('div', { class: 'kpi-l', text: label }),
+    el('div', { class: 'kpi-foot' }, rate ? el('span', { class: 'kpi-rate', text: rate }) : null, delta),
+    el('div', { class: 'kpi-hint' }, 'Ver lista', icon('chevron')));
+  b.addEventListener('click', () => openList(stage, b));
+  return b;
+}
+
+let adminRenderT;
+/** Re-renderiza tudo após mudar um status (sem animações de entrada). */
+function refreshAdminSoon() {
+  if (!S.admin.all || !S.admin.all.length) return;
+  clearTimeout(adminRenderT);
+  adminRenderT = setTimeout(() => { sliceAdmin(); renderAdmin(false); }, 120);
+}
+
+function renderAdmin(animate) {
   const data = S.admin.data;
-  const c = countBy(data);
-  const taxa = c.total ? Math.round(c.ok / c.total * 100) : 0;
-  const ativos = new Set(data.map(a => a.operador)).size;
+  const f = funil(data);
+  const p = S.admin.prev ? funil(S.admin.prev) : null;
+
+  // Faixa de "dia tocado"
+  const drill = byId('ad-drill');
+  drill.hidden = !S.admin.drill;
+  if (S.admin.drill) {
+    drill.replaceChildren(el('span', {}, '📅 Mostrando só ', el('b', { text: periodLabel() })),
+      el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { S.admin.drill = null; sliceAdmin(); renderAdmin(true); } }, icon('back'), 'Voltar ao período'));
+    if (animate) M.enter(drill, { y: -8 });
+  }
+
+  // Presença: atalho sempre visível; vira alerta quando há atraso
+  const pend = byId('ad-pend');
+  const np = S.admin.pend.length;
+  pend.hidden = false;
+  pend.className = 'card pend-card' + (np ? ' warn' : '');
+  pend.replaceChildren(
+    el('span', { class: 'pend-ic', 'aria-hidden': 'true' }, icon('clipboard')),
+    el('span', { class: 'pend-txt' },
+      el('b', { text: np ? `${np} sem presença marcada` : 'Lista de presença' }),
+      el('span', { text: np ? 'Dias anteriores com status Pendente, Confirmada ou Puxada' : 'Confira a lista física e marque quem veio' })),
+    icon('chevron'));
+
+  // Funil
+  byId('ad-period-label').textContent = 'Funil · ' + periodLabel();
+  byId('ad-compare-label').textContent = p ? 'vs. período anterior' : '';
   const kp = byId('ad-kpis');
-  kp.classList.add('k4');
-  // "Confirmados" é clicável e destacado: abre a relação de quem converteu
-  const okNum = el('div', { class: 'kpi-v', text: '0' });
-  M.countUp(okNum, c.ok);
-  const okBtn = el('button', { type: 'button', class: 'kpi kpi-btn c-ok', id: 'ad-kpi-conv', 'aria-label': `Ver os ${c.ok} convertidos do período` },
-    okNum, el('div', { class: 'kpi-l', text: 'Confirmados' }), el('div', { class: 'kpi-hint' }, 'Ver lista', icon('chevron')));
-  okBtn.addEventListener('click', () => openConv(okBtn));
-  kp.replaceChildren(kpi(c.total, 'Total'), okBtn, kpi(taxa + '%', 'Taxa', S.metas.taxa && taxa < S.metas.taxa ? 'c-bad' : 'c-info'), kpi(ativos, 'Operadores ativos'));
-  M.stagger(kp);
-  if (!S.convHinted && c.ok) { S.convHinted = true; setTimeout(() => M.attention(okBtn), 500); }
-  renderRanking();
+  const visBtn = stageBtn('ad-kpi-visitas', 'vis', f.vis, 'Visitas (já veio)', `${pct(f.vis, f.conf)}% dos confirm.`, p && deltaEl(f.vis, p.vis), 'c-ok hl');
+  kp.replaceChildren(
+    stageBtn('ad-kpi-total', 'total', f.total, 'Agendados', '', p && deltaEl(f.total, p.total), 'c-plain'),
+    stageBtn('ad-kpi-conv', 'conf', f.conf, 'Confirmados', `${pct(f.conf, f.total)}% dos agend.`, p && deltaEl(f.conf, p.conf), 'c-info'),
+    visBtn,
+    stageBtn('ad-kpi-mat', 'mat', f.mat, 'Matrículas', `${pct(f.mat, f.vis)}% das visitas`, p && deltaEl(f.mat, p.mat), 'c-mat'));
+  if (animate) M.stagger(kp);
+  if (animate && !S.convHinted && f.vis) { S.convHinted = true; setTimeout(() => M.attention(visBtn), 600); }
+
+  // Situação (status) — legenda clicável
+  const groups = [
+    ['ok', 'Confirmada', a => sit(a) === 'CONFIRMADA', 'st:CONFIRMADA'],
+    ['vis', 'Já veio', a => sit(a) === 'JÁ VEIO', 'st:JÁ VEIO'],
+    ['mat', 'Matrícula', isMat, 'mat'],
+    ['warn', 'Pendente', a => !sit(a), 'st:'],
+    ['orng', 'Puxada', a => sit(a) === 'PUXADA', 'st:PUXADA'],
+    ['info', 'Reagendar', a => sit(a) === 'REAGENDAR', 'st:REAGENDAR'],
+    ['bad', 'Canc./não atendeu', a => CANCELADOS.includes(sit(a)) || sit(a) === 'NÃO ATENDEU', 'canc'],
+    ['gray', 'Outros', a => sit(a) === 'DESCLASSIFICADA' || (!!sit(a) && !STATUS.some(s => s.v === sit(a))), 'outros']
+  ].map(g => [...g, data.filter(g[2]).length]).filter(g => g[4]);
+  byId('ad-bar').replaceChildren(...groups.map(g => el('div', { class: 'bg-' + g[0], style: { width: (g[4] / Math.max(1, f.total) * 100) + '%' }, title: `${g[1]}: ${g[4]}` })));
+  if (animate) M.play(byId('ad-bar'), 'grow', [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 600, easing: M.E ? M.E.out : 'ease-out' });
+  byId('ad-legend').replaceChildren(...(groups.length ? groups.map(g => el('button', { type: 'button', onclick: e => openList(g[3], e.currentTarget) }, el('i', { class: 'bg-' + g[0] }), `${g[1]}: `, el('b', { text: String(g[4]) }))) : [el('span', { text: 'Nenhum agendamento no período.' })]));
+
+  // Próximo dia útil e meta da equipe
+  byId('ad-amanha').textContent = String(S.admin.amanha);
+  const ativos = new Set(data.map(a => a.operador)).size;
+  const metaOp = S.admin.drill ? S.metas.diaria : metaDoPeriodo();
+  const meta = metaOp * Math.max(1, ativos);
+  byId('ad-meta-l').textContent = metaOp ? `Meta da equipe (${ativos} operador${ativos === 1 ? '' : 'es'})` : 'Meta';
+  byId('ad-meta').textContent = meta ? `${f.total} / ${meta}` : 'não definida';
+  byId('ad-meta-bar').style.width = meta ? Math.min(100, f.total / meta * 100) + '%' : '0%';
+
+  renderRanking(animate);
+  renderChart(animate);
+  renderHours(animate);
   renderEquipe();
   renderRegistros();
   if (byId('dlg-conv').open) renderConv(false);
+  if (byId('dlg-ficha').open) renderFicha(false);
+  if (byId('dlg-presenca').open) renderPresenca(false);
 }
 
 function metaDoPeriodo() {
@@ -1194,39 +1347,471 @@ function metaDoPeriodo() {
   if (tipo === 'diaria') return S.metas.diaria;
   if (tipo === 'semanal') return S.metas.semanal || S.metas.diaria * 6;
   if (tipo === 'mensal') return S.metas.mensal || S.metas.diaria * 26;
-  const dias = Math.round((parseISO(toISO(e)) - parseISO(toISO(s))) / 86400000) + 1;
-  return S.metas.diaria * dias;
+  return S.metas.diaria * daysBetween(s, e);
 }
 
-function renderRanking() {
-  const box = byId('ad-tab-ranking');
+/* ---------- Ranking por métrica ---------- */
+const METRICAS = {
+  visitas: { un: 'visitas', un1: 'visita', hint: 'Visita = o jovem veio (Já veio ou Matrícula). Conta para quem agendou.' },
+  conf: { un: 'confirm.', un1: 'confirm.', hint: 'Confirmada, Já veio e Matrícula.' },
+  total: { un: 'agend.', un1: 'agend.', hint: 'Todos os agendamentos do período, com a meta individual.' },
+  mat: { un: 'matr.', un1: 'matr.', hint: 'Jovens que se matricularam.' },
+  taxa: { un: '%', un1: '%', hint: 'Comparecimento: de quem foi agendado para até hoje, quantos vieram. Mínimo de 3 agendamentos.' }
+};
+
+function statsPorOperador(data) {
   const rm = {};
-  S.admin.data.forEach(a => {
+  const hoje = hojeISO();
+  data.forEach(a => {
     const id = a.operador || '?';
-    rm[id] = rm[id] || { id, total: 0, ok: 0, canc: 0 };
-    rm[id].total++;
-    if (CONFIRMADOS.includes(str(a.situacao))) rm[id].ok++;
-    if (CANCELADOS.includes(str(a.situacao))) rm[id].canc++;
+    const r = rm[id] = rm[id] || { id, total: 0, conf: 0, vis: 0, mat: 0, base: 0 };
+    r.total++;
+    if (isConf(a)) r.conf++;
+    if (isVisita(a)) r.vis++;
+    if (isMat(a)) r.mat++;
+    if (isoOf(a) <= hoje) r.base++;
   });
+  Object.values(rm).forEach(r => { r.taxa = pct(r.vis, r.base); r.ok = r.base >= 3; });
+  return rm;
+}
+function valorMetrica(r, m) { return m === 'visitas' ? r.vis : m === 'taxa' ? (r.ok ? r.taxa : -1) : r[m]; }
+function rankingDe(data, m) {
+  return Object.values(statsPorOperador(data))
+    .sort((a, b) => valorMetrica(b, m) - valorMetrica(a, m) || b.vis - a.vis || b.total - a.total || a.id.localeCompare(b.id));
+}
+
+function renderRanking(animate) {
+  const m = S.admin.metric || 'visitas';
   const meta = metaDoPeriodo();
-  const rows = Object.values(rm).sort((a, b) => b.ok - a.ok || b.total - a.total);
+  const rows = rankingDe(S.admin.data, m);
+  const box = byId('ad-tab-ranking'), pod = byId('ad-podium');
+  byId('ad-metric-hint').textContent = METRICAS[m].hint;
   box.replaceChildren();
+  pod.replaceChildren();
   if (!rows.length) { box.append(el('div', { class: 'empty', text: 'Nenhum agendamento no período.' })); return; }
+  const fmt = r => (m === 'taxa' ? (r.ok ? r.taxa + '%' : '—') : String(valorMetrica(r, m)));
+  const top = rows.filter(r => valorMetrica(r, m) > 0).slice(0, 3);
+
+  // Pódio (2º · 1º · 3º)
+  if (top.length) {
+    const order = top.length === 1 ? [0] : top.length === 2 ? [1, 0] : [1, 0, 2];
+    order.forEach(i => {
+      const r = top[i], op = opById(r.id) || { id: r.id, nome: r.id, cor: '#64748b' };
+      pod.append(el('button', { type: 'button', class: `pod p${i + 1}`, 'aria-label': `${i + 1}º lugar: ${op.nome}, ${fmt(r)} ${METRICAS[m].un}. Ver ficha`, onclick: e => openFicha(r.id, e.currentTarget) },
+        el('span', { class: 'pod-medal', text: ['🥇', '🥈', '🥉'][i] }),
+        avatarFor(op, 'pod-av'),
+        el('span', { class: 'pod-name', text: firstName(op.nome) }),
+        el('span', { class: 'pod-v', text: fmt(r) }),
+        el('span', { class: 'pod-u', text: m === 'taxa' ? 'compar.' : (valorMetrica(r, m) === 1 ? METRICAS[m].un1 : METRICAS[m].un) }),
+        el('span', { class: 'pod-base', style: { background: safeColor(op.cor) } })));
+    });
+    if (animate) {
+      Array.from(pod.children).forEach((c, k) => M.enter(c, { y: 30, delay: [120, 0, 220][k] || 0, duration: M.T ? M.T.spring : 420, easing: M.E ? M.E.springSoft : undefined }));
+    }
+  }
+
+  // Lista (do 4º em diante, ou todos que não entraram no pódio)
+  const max = Math.max(1, ...rows.map(r => Math.max(0, valorMetrica(r, m))));
   rows.forEach((r, i) => {
+    if (i < top.length) return;
     const op = opById(r.id) || { nome: r.id, cor: '#64748b' };
-    const taxa = r.total ? Math.round(r.ok / r.total * 100) : 0;
-    const bar = el('div', { style: { width: taxa + '%', background: safeColor(op.cor) } });
-    box.append(el('div', { class: 'card rank' },
+    const v = valorMetrica(r, m);
+    box.append(el('button', { type: 'button', class: 'card rank rank-btn', onclick: e => openFicha(r.id, e.currentTarget) },
+      el('div', { class: 'rank-pos', text: `${i + 1}º` }),
+      el('div', { class: 'rank-body' },
+        el('div', { class: 'rank-name', text: op.nome }),
+        el('div', { class: 'rank-sub' }, `${r.total} agend. · ${r.conf} conf. · ${r.vis} visitas · ${r.mat} matr.`,
+          m === 'total' && meta ? el('span', { class: 'badge ' + (r.total >= meta ? 't-ok' : 't-warn'), style: { marginLeft: '6px' }, text: r.total >= meta ? 'meta ✓' : `faltam ${meta - r.total}` }) : null),
+        el('div', { class: 'progress' }, el('div', { style: { width: (Math.max(0, v) / max * 100) + '%', background: safeColor(op.cor) } }))),
+      el('div', { class: 'rank-rate', style: { color: safeColor(op.cor) }, text: fmt(r) })));
+  });
+  if (animate) M.stagger(box);
+}
+
+/* ---------- Gráfico por dia ---------- */
+function serieDias(data, s, e) {
+  const n = daysBetween(s, e);
+  const semanal = n > 31;
+  const buckets = [];
+  for (let d = parseISO(toISO(s)); toISO(d) <= toISO(e); d = addDays(d, semanal ? 7 : 1)) {
+    const fim = semanal ? addDays(d, 6) : d;
+    buckets.push({ s: toISO(d), e: toISO(fim) > toISO(e) ? toISO(e) : toISO(fim), total: 0, vis: 0, d: new Date(d) });
+  }
+  data.forEach(a => {
+    const iso = isoOf(a);
+    const b = buckets.find(x => iso >= x.s && iso <= x.e);
+    if (b) { b.total++; if (isVisita(a)) b.vis++; }
+  });
+  return { buckets, semanal };
+}
+function chartInto(box, data, s, e, onPick, animate) {
+  const { buckets, semanal } = serieDias(data, s, e);
+  const max = Math.max(1, ...buckets.map(b => b.total));
+  const hoje = hojeISO();
+  box.replaceChildren(...buckets.map(b => {
+    const lbl = semanal ? `${String(b.d.getDate()).padStart(2, '0')}/${String(b.d.getMonth() + 1).padStart(2, '0')}` : String(b.d.getDate());
+    const sub = semanal ? 'sem.' : DIAS[b.d.getDay()].slice(0, 3);
+    const col = el(onPick ? 'button' : 'div', {
+      class: 'bar-col' + (b.s <= hoje && hoje <= b.e ? ' today' : ''), role: 'listitem',
+      title: `${semanal ? 'Semana de ' + toBR(b.d) : DIAS[b.d.getDay()] + ', ' + toBR(b.d)}: ${b.total} agendados · ${b.vis} visitas`,
+      'aria-label': `${toBR(b.d)}: ${b.total} agendados, ${b.vis} visitas`
+    },
+      el('span', { class: 'bar-n', text: b.vis ? String(b.vis) : '' }),
+      el('span', { class: 'bar' },
+        el('span', { class: 'bar-total', style: { height: (b.total / max * 100) + '%' } },
+          el('span', { class: 'bar-vis', style: { height: (b.total ? b.vis / b.total * 100 : 0) + '%' } }))),
+      el('span', { class: 'bar-l', text: lbl }), el('span', { class: 'bar-s', text: sub }));
+    if (onPick) {
+      col.type = 'button';
+      col.addEventListener('click', () => onPick(b));
+    }
+    return col;
+  }));
+  if (animate) Array.from(box.querySelectorAll('.bar-total')).forEach((b, i) => M.play(b, 'grow', [{ transform: 'scaleY(0)' }, { transform: 'scaleY(1)' }], { duration: 520, delay: Math.min(i, 20) * 18, easing: M.E ? M.E.springSoft : 'ease-out', fill: 'backwards' }));
+}
+function renderChart(animate) {
+  const card = byId('ad-chart-card');
+  const [s, e] = viewRange();
+  const multi = toISO(s) !== toISO(e);
+  card.hidden = !multi;
+  if (!multi) return;
+  chartInto(byId('ad-chart'), S.admin.data, s, e, b => {
+    if (b.s !== b.e) { S.admin.period = 'custom'; S.admin.start = parseISO(b.s); S.admin.end = parseISO(b.e); syncPeriodUI(); return loadAdmin(); }
+    S.admin.drill = b.s;
+    sliceAdmin();
+    renderAdmin(true);
+    window.scrollTo({ top: 0, behavior: M.reduced && M.reduced() ? 'auto' : 'smooth' });
+  }, animate);
+}
+function syncPeriodUI() {
+  $$('#ad-period .seg-btn').forEach(x => x.classList.toggle('active', x.dataset.period === S.admin.period));
+  byId('ad-custom').hidden = S.admin.period !== 'custom';
+  if (S.admin.start) byId('ad-start').value = toISO(S.admin.start);
+  if (S.admin.end) byId('ad-end').value = toISO(S.admin.end);
+}
+
+/* ---------- Melhores horários / dias ---------- */
+function renderHours(animate) {
+  const box = byId('ad-hours');
+  const mode = S.admin.hm || 'hora';
+  const hoje = hojeISO();
+  const base = S.admin.data.filter(a => { const d = isoOf(a); return d && d < hoje; });
+  const g = {};
+  base.forEach(a => {
+    let k;
+    if (mode === 'hora') { const h = parseInt(str(a.horario), 10); if (isNaN(h)) return; k = h; }
+    else { const d = parseISO(isoOf(a)); if (!d) return; k = d.getDay(); }
+    g[k] = g[k] || { k, n: 0, vis: 0 };
+    g[k].n++;
+    if (isVisita(a)) g[k].vis++;
+  });
+  const rows = Object.values(g).sort((a, b) => (mode === 'dia' ? ((a.k + 6) % 7) - ((b.k + 6) % 7) : a.k - b.k));
+  if (!rows.length) {
+    box.replaceChildren(el('div', { class: 'empty sm', text: 'Escolha 7 ou 30 dias para ver os melhores horários.' }));
+    return;
+  }
+  const valid = rows.filter(r => r.n >= 3);
+  const best = valid.length ? valid.reduce((a, b) => (pct(b.vis, b.n) > pct(a.vis, a.n) ? b : a)) : null;
+  box.replaceChildren(...rows.map(r => {
+    const t = pct(r.vis, r.n);
+    return el('div', { class: 'hour' + (best === r ? ' best' : '') + (r.n < 3 ? ' few' : '') },
+      el('span', { class: 'hour-l', text: mode === 'hora' ? `${String(r.k).padStart(2, '0')}h` : DIAS[r.k].slice(0, 3) }),
+      el('span', { class: 'hour-bar' }, el('span', { style: { width: t + '%' } })),
+      el('span', { class: 'hour-v' }, el('b', { text: t + '%' }), ` · ${r.vis} de ${r.n}`, best === r ? ' 🏆' : ''));
+  }));
+  if (animate) M.stagger(box, { y: 6 });
+}
+
+/* ---------- Mudar status (presença) ---------- */
+function syncItem(item) {
+  const k = keyOf(item);
+  [S.admin.all, S.agenda.items, S.today, S.pres.extra].forEach(list => (list || []).forEach(x => { if (x !== item && keyOf(x) === k) x.situacao = item.situacao; }));
+}
+async function setStatus(item, novo) {
+  if (!item.rowId || !item.sheetName) throw new Error('Registro sem identificação de linha.');
+  await must(api.post({ action: 'updateStatus', rowId: str(item.rowId), sheetName: str(item.sheetName), codigo: str(item.codigo), newStatus: novo }));
+  item._prev = sit(item);
+  item.situacao = novo;
+  syncItem(item);
+}
+
+/** Linha com ações de presença: ✓ Veio · Não veio (Reagendar/Cancelada/Sem interesse) · 🎓 Matrícula · desfazer. */
+function presRow(item, opts = {}) {
+  const st = statusInfo(item.situacao);
+  const op = opById(item.operador) || { nome: item.operador };
+  const tel = normPhone(item.telefone_resp);
+  const row = el('div', { class: 'card conv-item pres-item' + (isVisita(item) ? ' came' : '') });
+  const actions = el('div', { class: 'pres-actions' });
+  const run = async (novo, btn, festa) => {
+    actions.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    if (btn) busy(btn, true, '');
+    try {
+      await setStatus(item, novo);
+      if (festa) { M.celebrate(btn); toast(`${str(item.jovem) || 'Jovem'}: ${statusInfo(novo).label.toLowerCase()} 🎉`, 'success'); }
+      else toast(`${str(item.jovem) || 'Jovem'}: ${statusInfo(novo).label.toLowerCase()}.`, 'success');
+      if (opts.onDone) opts.onDone(row, item); else row.replaceWith(presRow(item, opts));
+      refreshAdminSoon();
+    } catch (e) {
+      if (btn) busy(btn, false);
+      actions.querySelectorAll('button').forEach(b => { b.disabled = false; });
+      M.shake(row);
+      toast(e.message, 'error');
+    }
+  };
+  const fillMain = () => {
+    actions.replaceChildren();
+    if (sit(item) === 'JÁ VEIO') {
+      const bm = el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => run('MATRICULA', bm, true) }, icon('cap'), 'Matrícula');
+      actions.append(bm);
+    }
+    if (isVisita(item)) {
+      const back = item._prev && !VISITAS.includes(item._prev) ? item._prev : (sit(item) === 'MATRICULA' ? 'JÁ VEIO' : 'CONFIRMADA');
+      const bu = el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': `Desfazer (voltar para ${statusInfo(back).label})`, title: 'Desfazer', onclick: () => run(back, bu) }, icon('undo'));
+      actions.append(bu);
+    } else if (isoOf(item) && isoOf(item) <= hojeISO()) {
+      const bv = el('button', { type: 'button', class: 'btn btn-ok btn-sm pres-yes', onclick: () => run('JÁ VEIO', bv, true) }, icon('check'), 'Veio');
+      const bn = el('button', { type: 'button', class: 'btn btn-ghost btn-sm pres-no', onclick: fillNo }, 'Não veio');
+      actions.append(bv, bn);
+    }
+  };
+  const fillNo = () => {
+    actions.replaceChildren(...[['REAGENDAR', 'Reagendar'], ['CANCELADA', 'Cancelada'], ['SI SEM INTERESSE', 'Sem interesse']].map(([v, l]) => {
+      const b = el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => run(v, b) }, l);
+      return b;
+    }), el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Voltar', onclick: fillMain }, icon('x')));
+    M.stagger(actions, { y: 4 });
+  };
+  fillMain();
+  row.append(
+    el('div', { class: 'reg-name', text: str(item.jovem) || 'Sem nome' }),
+    el('span', { class: 'badge t-' + st.tone, text: st.label }),
+    el('div', { class: 'reg-sub' },
+      (opts.showDate ? `${anyToBR(item.data)} · ` : '') + `${str(item.horario) || '--:--'} · ${op.nome || item.operador}` + (str(item.responsavel) ? ` · Resp: ${str(item.responsavel)} ` : ' '),
+      tel ? el('a', { href: 'tel:+' + tel, text: fmtPhone(tel) }) : null),
+    actions);
+  return row;
+}
+
+/* ------------------------------------------------------------------ */
+/* Listas do funil (Agendados / Confirmados / Visitas / Matrículas…)    */
+/* ------------------------------------------------------------------ */
+const STAGES = {
+  total: { t: 'Agendamentos', test: () => true, rank: 'Quem mais agendou' },
+  conf: { t: 'Confirmados', test: isConf, rank: 'Ranking de confirmações' },
+  vis: { t: 'Visitas (já vieram)', test: isVisita, rank: 'Quem trouxe mais visitas' },
+  mat: { t: 'Matrículas', test: isMat, rank: 'Ranking de matrículas' },
+  canc: { t: 'Cancelados / não atendeu', test: a => CANCELADOS.includes(sit(a)) || sit(a) === 'NÃO ATENDEU', rank: 'Por operador' },
+  outros: { t: 'Outros status', test: a => sit(a) === 'DESCLASSIFICADA' || (!!sit(a) && !STATUS.some(s => s.v === sit(a))), rank: 'Por operador' }
+};
+function stageOf(id) {
+  if (STAGES[id]) return STAGES[id];
+  const v = id.slice(3);
+  return { t: statusInfo(v).label, test: a => sit(a) === v, rank: 'Por operador' };
+}
+
+function openList(stage, from, opts = {}) {
+  if (!isAdmin()) return;
+  S.conv = { stage, status: null, op: opts.op || '', q: '' };
+  byId('conv-search').value = '';
+  byId('conv-period').textContent = periodLabel();
+  renderConv(true);
+  M.openDialog(byId('dlg-conv'), from);
+}
+const openConv = from => openList('conf', from); // compatibilidade
+
+function convBase() { return S.admin.data.filter(stageOf(S.conv.stage || 'conf').test); }
+function convFiltered(ignoreOp) {
+  const q = norm(S.conv.q);
+  return convBase()
+    .filter(a => S.conv.status == null || sit(a) === S.conv.status)
+    .filter(a => ignoreOp || !S.conv.op || a.operador === S.conv.op)
+    .filter(a => !q || norm([a.jovem, a.responsavel, a.operador, a.telefone_resp].join(' ')).includes(q));
+}
+
+function renderConv(animate) {
+  const stg = stageOf(S.conv.stage || 'conf');
+  const base = convBase();
+  const total = S.admin.data.length;
+  byId('conv-title').textContent = stg.t;
+  byId('conv-rank-t').textContent = stg.rank;
+
+  // Filtros pelos status que existem nesta lista
+  const sts = [...new Set(base.map(sit))];
+  const chips = byId('conv-chips');
+  chips.hidden = sts.length < 2;
+  const chip = (v, label, n) => {
+    const on = S.conv.status === v;
+    return el('button', {
+      type: 'button', class: 'chip' + (on ? ' active' : ''), 'aria-pressed': String(on),
+      onclick: () => { S.conv.status = v; renderConv(false); M.pop(byId('conv-total'), 1.12); }
+    }, label, el('b', { text: String(n) }));
+  };
+  chips.replaceChildren(chip(null, 'Todos', base.length), ...sts.map(v => chip(v, statusInfo(v).label, base.filter(a => sit(a) === v).length)));
+
+  const scope = convFiltered(true);
+  M.countUp(byId('conv-total'), scope.length);
+  byId('conv-rate').replaceChildren(
+    el('b', { text: `${pct(base.length, total)}%` }), document.createTextNode(` dos agendamentos do período (${base.length} de ${total})`));
+
+  // Ranking por operador dentro desta lista
+  const totais = {};
+  S.admin.data.forEach(a => { totais[a.operador] = (totais[a.operador] || 0) + 1; });
+  const porOp = {};
+  scope.forEach(a => { porOp[a.operador] = (porOp[a.operador] || 0) + 1; });
+  const ranking = Object.entries(porOp).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const max = ranking.length ? ranking[0][1] : 1;
+  const rk = byId('conv-rank');
+  rk.replaceChildren();
+  if (!ranking.length) rk.append(el('div', { class: 'empty', text: 'Ninguém neste período ainda.' }));
+  ranking.forEach(([id, n], i) => {
+    const op = opById(id) || { nome: id, cor: '#64748b' };
+    const t = totais[id] || n;
+    const sel = S.conv.op === id;
+    rk.append(el('button', {
+      type: 'button', class: 'conv-op' + (i === 0 ? ' top' : '') + (sel ? ' sel' : ''), 'aria-pressed': String(sel),
+      title: sel ? 'Mostrar todos' : `Ver só ${op.nome}`,
+      onclick: () => { S.conv.op = sel ? '' : id; renderConv(false); M.stagger(byId('conv-list'), { y: 8 }); }
+    },
       el('div', { class: 'rank-pos', text: ['🥇', '🥈', '🥉'][i] || `${i + 1}º` }),
       el('div', { class: 'rank-body' },
         el('div', { class: 'rank-name', text: op.nome }),
-        el('div', { class: 'rank-sub' }, `${r.ok} conf. · ${r.canc} canc. · ${r.total} total`,
-          meta ? el('span', { class: 'badge ' + (r.total >= meta ? 't-ok' : 't-warn'), style: { marginLeft: '6px' }, text: r.total >= meta ? 'meta ✓' : `faltam ${meta - r.total}` }) : null),
-        el('div', { class: 'progress' }, bar)),
-      el('div', { class: 'rank-rate', style: { color: safeColor(op.cor) }, text: taxa + '%' })));
+        el('div', { class: 'rank-sub', text: `${n} de ${t} agendados · ${pct(n, t)}%` }),
+        el('div', { class: 'progress' }, el('div', { style: { width: Math.round(n / max * 100) + '%' } }))),
+      el('div', { class: 'conv-op-n' }, String(n), el('small', { text: S.conv.stage === 'vis' ? (n === 1 ? 'visita' : 'visitas') : 'total' }))));
   });
-  M.stagger(box);
+
+  // Relação
+  const rows = convFiltered(false).sort((a, b) => isoOf(b).localeCompare(isoOf(a)) || str(a.horario).localeCompare(str(b.horario)));
+  const show = rows.slice(0, 300);
+  const opSel = S.conv.op ? (opById(S.conv.op) || { nome: S.conv.op }).nome : '';
+  byId('conv-count').textContent = (opSel ? `${opSel} · ` : '') + (rows.length > show.length ? `${show.length} de ${rows.length}` : `${rows.length} jovem(ns)`);
+  byId('conv-clear-op').hidden = !S.conv.op;
+  const list = byId('conv-list');
+  list.replaceChildren(...show.map(a => presRow(a, { showDate: true, onDone: () => renderConv(false) })));
+  if (!rows.length) list.append(el('div', { class: 'empty', text: 'Nada com esse filtro.' }));
+  if (animate) { M.stagger(rk, { y: 8 }); M.stagger(list, { y: 8 }); }
 }
+
+/* ------------------------------------------------------------------ */
+/* Ficha do operador                                                   */
+/* ------------------------------------------------------------------ */
+function openFicha(id, from) {
+  if (!isAdmin()) return;
+  S.ficha = id;
+  renderFicha(true);
+  M.openDialog(byId('dlg-ficha'), from);
+}
+function renderFicha(animate) {
+  const id = S.ficha;
+  const op = opById(id) || { id, nome: id, cor: '#64748b', cargo: 'Operador' };
+  const mine = S.admin.data.filter(a => a.operador === id);
+  const f = funil(mine);
+  byId('ficha-head').replaceChildren(avatarFor(op), el('div', {}, el('h2', { id: 'ficha-nome', text: op.nome }), el('div', { class: 'muted small', text: `${op.id || id} · ${op.cargo || 'Operador'}` })));
+  byId('ficha-period').textContent = periodLabel();
+  const k = (v, l, c) => kpi(v, l, c);
+  byId('ficha-kpis').replaceChildren(k(f.total, 'Agendados'), k(f.conf, 'Confirm.', 'c-info'), k(f.vis, 'Visitas', 'c-ok'), k(f.mat, 'Matrículas', 'c-mat'));
+  if (animate) M.stagger(byId('ficha-kpis'));
+
+  // Posição no ranking de visitas + comparecimento vs. equipe
+  const rk = rankingDe(S.admin.data, 'visitas');
+  const pos = rk.findIndex(r => r.id === id);
+  const st = statsPorOperador(S.admin.data)[id];
+  const eq = Object.values(statsPorOperador(S.admin.data)).reduce((s, r) => ({ vis: s.vis + r.vis, base: s.base + r.base }), { vis: 0, base: 0 });
+  byId('ficha-pos').replaceChildren(
+    pos >= 0 ? el('span', { class: 'pos-chip' }, ['🥇', '🥈', '🥉'][pos] || '🏅', ` ${pos + 1}º em visitas de ${rk.length}`) : el('span', { class: 'pos-chip', text: 'Sem agendamentos no período' }),
+    st && st.base ? el('span', { class: 'pos-chip' }, 'Comparecimento ', el('b', { text: `${st.taxa}%` }), ` · equipe ${pct(eq.vis, eq.base)}%`) : null);
+
+  const [s, e] = viewRange();
+  const multi = toISO(s) !== toISO(e);
+  byId('ficha-chart').hidden = !multi;
+  byId('ficha-chart').previousElementSibling.hidden = !multi;
+  if (multi) chartInto(byId('ficha-chart'), mine, s, e, null, animate);
+
+  const pend = S.admin.pend.filter(a => a.operador === id).concat(mine.filter(a => isoOf(a) === hojeISO() && PEND_PRESENCA.includes(sit(a))));
+  byId('ficha-pend-t').textContent = pend.length ? `Falta marcar presença (${pend.length})` : '';
+  byId('ficha-pend').replaceChildren(...pend.sort((a, b) => isoOf(a).localeCompare(isoOf(b))).map(a => presRow(a, { showDate: true, onDone: () => renderFicha(false) })));
+  const vis = mine.filter(isVisita).sort((a, b) => isoOf(b).localeCompare(isoOf(a)));
+  byId('ficha-vis-t').textContent = `Visitas no período (${vis.length})`;
+  byId('ficha-vis').replaceChildren(...(vis.length ? vis.slice(0, 200).map(a => presRow(a, { showDate: true, onDone: () => renderFicha(false) })) : [el('div', { class: 'empty sm', text: 'Nenhuma visita neste período.' })]));
+  if (animate) { M.stagger(byId('ficha-pend'), { y: 8 }); M.stagger(byId('ficha-vis'), { y: 8 }); }
+}
+
+/* ------------------------------------------------------------------ */
+/* Lista de presença (conferir com a lista física)                     */
+/* ------------------------------------------------------------------ */
+async function openPresenca(from, day = null) {
+  if (!isAdmin()) return;
+  S.pres.day = day || (S.admin.pend.length ? 'pend' : '0');
+  S.pres.filter = 'falta';
+  S.pres.q = '';
+  byId('pres-search').value = '';
+  M.openDialog(byId('dlg-presenca'), from);
+  await loadPresenca(true);
+}
+function presISO() {
+  const d = S.pres.day;
+  if (d === 'pend') return '';
+  if (/^-?\d+$/.test(d)) return toISO(addDays(new Date(), +d));
+  return d;
+}
+async function loadPresenca(animate) {
+  const iso = presISO();
+  $$('#pres-day .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pd === S.pres.day));
+  byId('pres-date').value = iso || '';
+  S.pres.extra = null;
+  if (iso && !(S.admin.all.some(a => isoOf(a) === iso) || (S.admin.from <= iso && iso <= toISO(nextBusinessDay())))) {
+    byId('pres-list').replaceChildren(loadingBox());
+    try { S.pres.extra = await fetchRange(iso, iso); } catch (e) { byId('pres-list').replaceChildren(el('div', { class: 'empty', text: e.message })); return; }
+  }
+  renderPresenca(animate);
+}
+function presBase() {
+  const iso = presISO();
+  if (!iso) return S.admin.pend.slice();
+  return (S.pres.extra || S.admin.all).filter(a => isoOf(a) === iso);
+}
+function renderPresenca(animate) {
+  const iso = presISO();
+  const base = presBase();
+  const marcados = base.filter(a => !PEND_PRESENCA.includes(sit(a))).length;
+  const vieram = base.filter(isVisita).length;
+  const falta = base.length - marcados;
+  byId('pres-prog-txt').textContent = base.length ? (falta ? `${marcados} de ${base.length} marcados` : 'Tudo marcado ✓') : '';
+  byId('pres-prog-sub').textContent = base.length ? `${vieram} vieram` : '';
+  byId('pres-prog-bar').style.width = pct(marcados, base.length) + '%';
+  const chipsDef = [['falta', 'Falta marcar', falta], ['vieram', 'Vieram', vieram], ['todos', 'Todos', base.length]];
+  byId('pres-chips').replaceChildren(...chipsDef.map(([k, l, n]) => el('button', {
+    type: 'button', class: 'chip' + (S.pres.filter === k ? ' active' : ''), 'aria-pressed': String(S.pres.filter === k),
+    onclick: () => { S.pres.filter = k; renderPresenca(true); }
+  }, l, el('b', { text: String(n) }))));
+  const q = norm(S.pres.q);
+  const rows = base
+    .filter(a => S.pres.filter === 'todos' || (S.pres.filter === 'vieram' ? isVisita(a) : PEND_PRESENCA.includes(sit(a))))
+    .filter(a => !q || norm([a.jovem, a.responsavel, a.operador].join(' ')).includes(q))
+    .sort((a, b) => isoOf(a).localeCompare(isoOf(b)) || str(a.horario).localeCompare(str(b.horario)));
+  const list = byId('pres-list');
+  list.replaceChildren();
+  if (!rows.length) {
+    list.append(el('div', { class: 'empty', text: !base.length ? (iso ? 'Nenhum agendamento nesse dia.' : 'Nenhuma presença atrasada. 🎉') : S.pres.filter === 'falta' ? 'Tudo marcado! 🎉' : 'Nada com esse filtro.' }));
+    if (animate) M.enter(list.firstChild);
+    return;
+  }
+  // Agrupa por dia (atrasados) ou por horário (um dia) — igual à lista física
+  let grp = null;
+  rows.forEach(a => {
+    const g = iso ? (str(a.horario) || '--:--') : `${weekday(parseISO(isoOf(a)) || new Date())}, ${anyToBR(a.data)}`;
+    if (g !== grp) { grp = g; list.append(el('div', { class: 'list-title pres-g', text: g })); }
+    list.append(presRow(a, {
+      showDate: false,
+      onDone: row => {
+        if (S.pres.filter === 'falta') M.leave(row, { x: 30, y: 0 }).then(() => renderPresenca(false));
+        else renderPresenca(false);
+      }
+    }));
+  });
+  if (animate) M.stagger(list, { y: 8 });
+}
+
 
 function avatarFor(op, cls = '') {
   const fotos = store.get(KEYS.fotos, {});
@@ -1288,114 +1873,6 @@ function exportCSV(rows = S.admin.data, nome = 'agendamentos_centro') {
   toast('CSV exportado.', 'success');
 }
 
-
-/* ------------------------------------------------------------------ */
-/* Convertidos (gerência): relação de quem confirmou / já veio         */
-/* ------------------------------------------------------------------ */
-const CONV_STATUS = [
-  { v: '', label: 'Todos' },
-  { v: 'CONFIRMADA', label: 'Confirmada' },
-  { v: 'JÁ VEIO', label: 'Já veio' },
-  { v: 'MATRICULA', label: 'Matrícula' }
-];
-
-function periodLabel() {
-  const [s, e] = periodRange();
-  if (!s || !e) return '';
-  return toISO(s) === toISO(e) ? `${weekday(s)}, ${toBR(s)}` : `${toBR(s)} a ${toBR(e)}`;
-}
-
-function openConv(from) {
-  if (!isAdmin()) return;
-  S.conv = { status: '', op: '', q: '' };
-  byId('conv-search').value = '';
-  byId('conv-period').textContent = periodLabel();
-  renderConv(true);
-  M.openDialog(byId('dlg-conv'), from); // cresce a partir do cartão tocado
-}
-
-function convBase() {
-  return S.admin.data.filter(a => CONFIRMADOS.includes(str(a.situacao)));
-}
-function convFiltered(ignoreOp) {
-  const q = norm(S.conv.q);
-  return convBase()
-    .filter(a => !S.conv.status || str(a.situacao) === S.conv.status)
-    .filter(a => ignoreOp || !S.conv.op || a.operador === S.conv.op)
-    .filter(a => !q || norm([a.jovem, a.responsavel, a.operador, a.telefone_resp].join(' ')).includes(q));
-}
-
-function renderConv(animate) {
-  const base = convBase();
-  const total = S.admin.data.length;
-
-  // Filtros por status (só mostra Matrícula se existir)
-  const chips = byId('conv-chips');
-  chips.replaceChildren(...CONV_STATUS
-    .map(st => ({ ...st, n: st.v ? base.filter(a => str(a.situacao) === st.v).length : base.length }))
-    .filter(st => !st.v || st.n || st.v !== 'MATRICULA')
-    .map(st => el('button', {
-      type: 'button', class: 'chip' + (S.conv.status === st.v ? ' active' : ''), 'aria-pressed': String(S.conv.status === st.v),
-      onclick: () => { S.conv.status = st.v; renderConv(false); M.pop(byId('conv-total'), 1.12); }
-    }, st.label, el('b', { text: String(st.n) }))));
-
-  // Número principal
-  const scope = convFiltered(true);
-  M.countUp(byId('conv-total'), scope.length);
-  const rate = total ? Math.round(base.length / total * 100) : 0;
-  const rateTxt = byId('conv-rate');
-  rateTxt.replaceChildren(
-    document.createTextNode(S.conv.status ? `com status ${statusInfo(S.conv.status).label.toLowerCase()} · ` : 'convertidos · '),
-    el('b', { text: `${rate}%` }), document.createTextNode(` de conversão (${base.length} de ${total} agendamentos)`));
-
-  // Ranking de conversões por operador
-  const totais = {};
-  S.admin.data.forEach(a => { totais[a.operador] = (totais[a.operador] || 0) + 1; });
-  const porOp = {};
-  scope.forEach(a => { porOp[a.operador] = (porOp[a.operador] || 0) + 1; });
-  const ranking = Object.entries(porOp).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const max = ranking.length ? ranking[0][1] : 1;
-  const rk = byId('conv-rank');
-  rk.replaceChildren();
-  if (!ranking.length) rk.append(el('div', { class: 'empty', text: 'Ninguém converteu neste período ainda.' }));
-  ranking.forEach(([id, n], i) => {
-    const op = opById(id) || { nome: id, cor: '#64748b' };
-    const t = totais[id] || n;
-    const sel = S.conv.op === id;
-    rk.append(el('button', {
-      type: 'button', class: 'conv-op' + (i === 0 ? ' top' : '') + (sel ? ' sel' : ''), 'aria-pressed': String(sel),
-      title: sel ? 'Mostrar todos' : `Ver só ${op.nome}`,
-      onclick: () => { S.conv.op = sel ? '' : id; renderConv(false); M.stagger(byId('conv-list'), { y: 8 }); }
-    },
-      el('div', { class: 'rank-pos', text: ['🥇', '🥈', '🥉'][i] || `${i + 1}º` }),
-      el('div', { class: 'rank-body' },
-        el('div', { class: 'rank-name', text: op.nome }),
-        el('div', { class: 'rank-sub', text: `${n} de ${t} agendados · ${t ? Math.round(n / t * 100) : 0}%` }),
-        el('div', { class: 'progress' }, el('div', { style: { width: Math.round(n / max * 100) + '%' } }))),
-      el('div', { class: 'conv-op-n' }, String(n), el('small', { text: 'conv.' }))));
-  });
-
-  // Relação
-  const rows = convFiltered(false).sort((a, b) =>
-    (brToISO(anyToBR(b.data)) || '').localeCompare(brToISO(anyToBR(a.data)) || '') || str(a.horario).localeCompare(str(b.horario)));
-  const show = rows.slice(0, 300);
-  const opSel = S.conv.op ? (opById(S.conv.op) || { nome: S.conv.op }).nome : '';
-  byId('conv-count').textContent = (opSel ? `${opSel} · ` : '') + (rows.length > show.length ? `${show.length} de ${rows.length}` : `${rows.length} jovem(ns)`);
-  byId('conv-clear-op').hidden = !S.conv.op;
-  const list = byId('conv-list');
-  list.replaceChildren(...show.map(a => {
-    const st = statusInfo(a.situacao);
-    const tel = normPhone(a.telefone_resp);
-    return el('div', { class: 'card conv-item' },
-      el('div', { class: 'reg-name', text: str(a.jovem) || 'Sem nome' }),
-      el('div', { class: 'reg-sub' },
-        `${anyToBR(a.data)} · ${str(a.horario)} · ${a.operador}` + (str(a.responsavel) ? ` · Resp: ${str(a.responsavel)} ` : ' '),
-        tel ? el('a', { href: 'tel:+' + tel, text: fmtPhone(tel) }) : null),
-      el('span', { class: 'badge t-' + st.tone, text: st.label }));
-  }));
-  if (!rows.length) list.append(el('div', { class: 'empty', text: 'Nada com esse filtro.' }));
-  if (animate) { M.stagger(rk, { y: 8 }); M.stagger(list, { y: 8 }); }
-}
 
 /* Operadores */
 let pendingPhoto; // undefined = sem mudança, '' = remover, string = nova foto
@@ -1583,16 +2060,40 @@ function bind() {
   });
   $$('#ad-tabs .tab').forEach(b => b.addEventListener('click', () => {
     $$('#ad-tabs .tab').forEach(x => x.classList.toggle('active', x === b));
-    ['ranking', 'equipe', 'registros'].forEach(k => { byId('ad-tab-' + k).hidden = k !== b.dataset.tab; });
+    ['equipe', 'registros'].forEach(k => { byId('ad-tab-' + k).hidden = k !== b.dataset.tab; });
+    M.enter(byId('ad-tab-' + b.dataset.tab), { y: 8 });
   }));
+  // Painel da gestão
+  byId('ad-refresh').addEventListener('click', loadAdmin);
+  byId('ad-pin').addEventListener('click', () => openPin(null));
+  byId('ad-pend').addEventListener('click', e => openPresenca(e.currentTarget));
+  $$('#ad-metric .seg-btn').forEach(b => b.addEventListener('click', () => {
+    $$('#ad-metric .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    S.admin.metric = b.dataset.metric;
+    renderRanking(true);
+  }));
+  $$('#ad-hours-mode .seg-btn').forEach(b => b.addEventListener('click', () => {
+    $$('#ad-hours-mode .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    S.admin.hm = b.dataset.hm;
+    renderHours(true);
+  }));
+  $$('#pres-day .seg-btn').forEach(b => b.addEventListener('click', () => { S.pres.day = b.dataset.pd; S.pres.filter = 'falta'; loadPresenca(true); }));
+  byId('pres-date').addEventListener('change', e => { if (parseISO(e.target.value)) { S.pres.day = e.target.value; S.pres.filter = 'falta'; loadPresenca(true); } });
+  let tp;
+  byId('pres-search').addEventListener('input', e => { clearTimeout(tp); tp = setTimeout(() => { S.pres.q = e.target.value; renderPresenca(false); }, 150); });
+  byId('ficha-all').addEventListener('click', e => {
+    const id = S.ficha, from = e.currentTarget;
+    M.closeDialog(byId('dlg-ficha'));
+    setTimeout(() => openList('total', from, { op: id }), 120);
+  });
   byId('ad-search').addEventListener('input', () => renderRegistros());
   byId('ad-export').addEventListener('click', () => exportCSV());
-  byId('conv-export').addEventListener('click', () => exportCSV(convFiltered(false), 'convertidos_centro'));
+  byId('conv-export').addEventListener('click', () => exportCSV(convFiltered(false), norm(stageOf(S.conv.stage).t).replace(/[^a-z]+/g, '_').replace(/^_|_$/g, '') + '_centro'));
   byId('conv-clear-op').addEventListener('click', () => { S.conv.op = ''; renderConv(false); });
   let tc;
   byId('conv-search').addEventListener('input', e => { clearTimeout(tc); tc = setTimeout(() => { S.conv.q = e.target.value; renderConv(false); }, 150); });
   // Antecipação nos botões de atualizar: recua e gira
-  ['a-refresh', 'p-refresh', 'ad-sync-op'].forEach(id => byId(id).addEventListener('click', e => M.anticipate(e.currentTarget.querySelector('.ic'), 'spin')));
+  ['a-refresh', 'p-refresh', 'ad-sync-op', 'ad-refresh'].forEach(id => byId(id).addEventListener('click', e => M.anticipate(e.currentTarget.querySelector('.ic'), 'spin')));
   byId('ad-metas').addEventListener('click', openMetas);
   byId('metas-form').addEventListener('submit', saveMetas);
   byId('ad-add-op').addEventListener('click', () => openOp(null));
@@ -1633,7 +2134,8 @@ function bind() {
 /* ------------------------------------------------------------------ */
 /* API mínima para o tutorial (tutorial.js) */
 window.IJApp = {
-  go, setMode, setWhen, isAdmin, M, store,
+  go, setMode, setWhen, isAdmin, M, store, openPresenca, openFicha,
+  page: () => S.page,
   user: () => (S.session ? S.session.user : ''),
   inApp: () => !!S.session && !byId('app').hidden
 };

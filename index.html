@@ -41,6 +41,10 @@
  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-door" viewBox="0 0 24 24"><path d="M16 11V3H6v18h10v-3"/><path d="m13 15 3-3-3-3M8 12h8"/></symbol>
+  <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 2h6v4H9zM9 13l2 2 4-4"/></symbol>
+  <symbol id="i-cap" viewBox="0 0 24 24"><path d="m2 9 10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5M22 9v6"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
   <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M16 16l-4-4-4 4M12 12v9"/><path d="M20.4 18.4A5 5 0 0 0 18 9h-1.3A8 8 0 1 0 3 16.3"/></symbol>
 </svg>
 
@@ -267,17 +271,28 @@
       </div>
     </section>
 
-    <!-- ========== GERÊNCIA ========== -->
+    <!-- ========== GERÊNCIA (painel da gestão) ========== -->
     <section id="page-admin" class="page" hidden>
       <div class="page-head">
         <h1>Gerência</h1>
         <div class="row">
-          <button type="button" id="ad-metas" class="icon-btn" aria-label="Metas"><svg class="ic"><use href="#i-target"/></svg></button>
-          <button type="button" id="ad-export" class="icon-btn" aria-label="Exportar CSV"><svg class="ic"><use href="#i-download"/></svg></button>
+          <button type="button" id="ad-refresh" class="icon-btn" aria-label="Atualizar" title="Atualizar"><svg class="ic"><use href="#i-refresh"/></svg></button>
+          <button type="button" id="ad-metas" class="icon-btn" aria-label="Metas" title="Metas"><svg class="ic"><use href="#i-target"/></svg></button>
+          <button type="button" id="ad-export" class="icon-btn" aria-label="Exportar CSV" title="Exportar CSV"><svg class="ic"><use href="#i-download"/></svg></button>
+          <button type="button" id="ad-pin" class="icon-btn" aria-label="Trocar meu PIN" title="Trocar meu PIN"><svg class="ic"><use href="#i-key"/></svg></button>
         </div>
       </div>
+
+      <div id="tour-gestao" class="card tour-card-home" hidden>
+        <span class="tc-ico" aria-hidden="true">✨</span>
+        <div class="tc-txt"><b>Gerência nova!</b>Veja em 1 minuto como usar.</div>
+        <button type="button" id="tour-gestao-go" class="btn btn-accent btn-sm">Ver tour</button>
+        <button type="button" id="tour-gestao-x" class="icon-btn sm" aria-label="Agora não"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+
       <div class="seg seg-sm" id="ad-period">
         <button type="button" class="seg-btn active" data-period="hoje">Hoje</button>
+        <button type="button" class="seg-btn" data-period="ontem">Ontem</button>
         <button type="button" class="seg-btn" data-period="semana">7 dias</button>
         <button type="button" class="seg-btn" data-period="mes">30 dias</button>
         <button type="button" class="seg-btn" data-period="custom">Período</button>
@@ -285,17 +300,61 @@
       <div id="ad-custom" class="row mt-8" hidden>
         <input type="date" id="ad-start" class="grow" aria-label="Início">
         <input type="date" id="ad-end" class="grow" aria-label="Fim">
-        <button type="button" id="ad-go" class="btn btn-primary"><svg class="ic"><use href="#i-search"/></svg></button>
+        <button type="button" id="ad-go" class="btn btn-primary" aria-label="Buscar"><svg class="ic"><use href="#i-search"/></svg></button>
       </div>
-      <div class="kpis mt-12" id="ad-kpis"></div>
+      <div id="ad-drill" class="drill-banner" hidden></div>
+
+      <button type="button" id="ad-pend" class="card pend-card" hidden></button>
+
+      <div class="list-title row between"><span id="ad-period-label">Funil</span><span id="ad-compare-label" class="muted"></span></div>
+      <div class="kpis k4 funnel" id="ad-kpis"></div>
+
+      <div class="card mt-12">
+        <div class="row between"><strong>Situação dos agendamentos</strong><span class="muted small">toque para ver</span></div>
+        <div class="stackbar mt-12" id="ad-bar"></div>
+        <div class="legend legend-btns" id="ad-legend"></div>
+        <div class="mini-row mt-12">
+          <div class="mini"><span class="muted small">Próximo dia útil</span><b id="ad-amanha">—</b></div>
+          <div class="mini grow"><span class="muted small" id="ad-meta-l">Meta</span><b id="ad-meta">—</b><div class="progress mt-8"><div id="ad-meta-bar"></div></div></div>
+        </div>
+      </div>
+
+      <div class="card mt-12">
+        <div class="row between wrap"><strong>Ranking</strong><span class="muted small">toque num nome para ver a ficha</span></div>
+        <div class="seg seg-sm mt-12" id="ad-metric" role="tablist" aria-label="Comparar por">
+          <button type="button" class="seg-btn active" data-metric="visitas">Visitas</button>
+          <button type="button" class="seg-btn" data-metric="conf">Confirmados</button>
+          <button type="button" class="seg-btn" data-metric="total">Agendados</button>
+          <button type="button" class="seg-btn" data-metric="mat">Matrículas</button>
+          <button type="button" class="seg-btn" data-metric="taxa">Comparecimento</button>
+        </div>
+        <div id="ad-metric-hint" class="muted small"></div>
+        <div id="ad-podium" class="podium"></div>
+        <div id="ad-tab-ranking" class="stack-sm mt-12"></div>
+      </div>
+
+      <div class="card mt-12" id="ad-chart-card">
+        <div class="row between"><strong>Por dia</strong><span class="legend m0"><span><i class="bg-soft"></i>Agendados</span><span><i class="bg-ok"></i>Visitas</span></span></div>
+        <div id="ad-chart" class="chart" role="list"></div>
+        <div class="muted small center">Toque num dia para ver só ele</div>
+      </div>
+
+      <div class="card mt-12" id="ad-hours-card">
+        <div class="row between wrap"><strong>Melhores horários</strong>
+          <div class="seg seg-sm m0" id="ad-hours-mode">
+            <button type="button" class="seg-btn active" data-hm="hora">Horário</button>
+            <button type="button" class="seg-btn" data-hm="dia">Dia da semana</button>
+          </div>
+        </div>
+        <div class="muted small" id="ad-hours-hint">De quem foi agendado, quantos vieram (só dias que já passaram).</div>
+        <div id="ad-hours" class="hours mt-12"></div>
+      </div>
 
       <div class="tabs mt-12" id="ad-tabs">
-        <button type="button" class="tab active" data-tab="ranking">Ranking</button>
-        <button type="button" class="tab" data-tab="equipe">Equipe</button>
+        <button type="button" class="tab active" data-tab="equipe">Equipe</button>
         <button type="button" class="tab" data-tab="registros">Registros</button>
       </div>
-      <div id="ad-tab-ranking" class="stack mt-12"></div>
-      <div id="ad-tab-equipe" class="mt-12" hidden>
+      <div id="ad-tab-equipe" class="mt-12">
         <div class="row">
           <button type="button" id="ad-add-op" class="btn btn-accent grow"><svg class="ic"><use href="#i-plus"/></svg>Novo operador</button>
           <button type="button" id="ad-sync-op" class="btn btn-ghost"><svg class="ic"><use href="#i-refresh"/></svg>Sincronizar</button>
@@ -400,7 +459,7 @@
       <div class="conv-hero-txt" id="conv-rate"></div>
     </div>
     <div class="chips" id="conv-chips" role="group" aria-label="Filtrar por status"></div>
-    <div class="list-title">Ranking de conversões</div>
+    <div class="list-title" id="conv-rank-t">Ranking de conversões</div>
     <div id="conv-rank" class="stack-sm"></div>
     <div class="conv-filter-note">
       <div class="list-title" id="conv-count"></div>
@@ -412,6 +471,49 @@
     </div>
     <div id="conv-list" class="stack-sm"></div>
     <button type="button" id="conv-export" class="btn btn-ghost btn-block"><svg class="ic"><use href="#i-download"/></svg>Exportar esta lista (CSV)</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-presenca" class="sheet sheet-lg" aria-labelledby="pres-title">
+  <div class="stack">
+    <div class="sheet-head">
+      <div><h2 id="pres-title">Lista de presença</h2><div class="muted small">Confira com a lista física e marque quem veio</div></div>
+      <button type="button" class="icon-btn" data-close aria-label="Fechar"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="row">
+      <div class="seg seg-sm m0 grow" id="pres-day">
+        <button type="button" class="seg-btn active" data-pd="0">Hoje</button>
+        <button type="button" class="seg-btn" data-pd="-1">Ontem</button>
+        <button type="button" class="seg-btn" data-pd="pend">Atrasados</button>
+      </div>
+      <input type="date" id="pres-date" aria-label="Escolher data" class="pres-date">
+    </div>
+    <div class="pres-progress"><div class="row between small"><b id="pres-prog-txt"></b><span class="muted" id="pres-prog-sub"></span></div><div class="progress mt-8"><div id="pres-prog-bar"></div></div></div>
+    <div class="chips" id="pres-chips"></div>
+    <div class="search">
+      <svg class="ic"><use href="#i-search"/></svg>
+      <input id="pres-search" type="search" placeholder="Buscar jovem, responsável ou operador" autocomplete="off">
+    </div>
+    <div id="pres-list" class="stack-sm"></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-ficha" class="sheet sheet-lg" aria-labelledby="ficha-nome">
+  <div class="stack">
+    <div class="sheet-head">
+      <div class="row" id="ficha-head"></div>
+      <button type="button" class="icon-btn" data-close aria-label="Fechar"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="muted small" id="ficha-period"></div>
+    <div class="kpis k4 funnel-mini" id="ficha-kpis"></div>
+    <div id="ficha-pos" class="ficha-pos"></div>
+    <div class="list-title">Visitas por dia</div>
+    <div id="ficha-chart" class="chart chart-sm"></div>
+    <div class="list-title" id="ficha-pend-t"></div>
+    <div id="ficha-pend" class="stack-sm"></div>
+    <div class="list-title" id="ficha-vis-t"></div>
+    <div id="ficha-vis" class="stack-sm"></div>
+    <button type="button" id="ficha-all" class="btn btn-ghost btn-block"><svg class="ic"><use href="#i-list"/></svg>Ver todos os agendamentos</button>
   </div>
 </dialog>
 

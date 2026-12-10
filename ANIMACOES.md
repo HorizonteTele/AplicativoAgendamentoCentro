@@ -135,6 +135,19 @@ Além disso, uma regra global de reduzir movimento desligava tudo.
 - Usa os dados que a Gerência já carrega. **Não precisa mudar o Apps Script.**
 - Conta como convertido: **Confirmada, Já veio e Matrícula** (as mesmas regras da taxa). Dá para filtrar só "Já veio".
 
+### Gerência (painel da gestão) — tela nova
+O que foi aplicado nesta tela:
+- **Pódio:** os 3 primeiros sobem com mola, e o 1º chega antes (encenação + continuidade).
+- **Gráfico:** as barras crescem de baixo para cima, uma depois da outra.
+- **Funil:** os números contam até o valor, e o cartão **Visitas** se destaca e pulsa na primeira vez (destaque do diferente).
+- **Lista de presença:**
+  - "✓ Veio" solta confete (pico e fim);
+  - a pessoa marcada **desliza para fora** da lista "Falta marcar";
+  - a barra "X de Y marcados" avança (gradiente de meta);
+  - um erro chacoalha a linha.
+- **Ficha, listas e presença** usam as mesmas janelas que crescem do ponto tocado.
+- **Ranking por métrica** usa o mesmo indicador elástico das outras abas.
+
 ### Janelas (editar, PIN, operador, metas, confirmar, convertidos)
 - **Antes:** subiam sempre do mesmo jeito, e o fundo continuava igual.
 - **Depois:**

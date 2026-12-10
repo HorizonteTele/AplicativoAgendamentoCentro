@@ -60,6 +60,9 @@ const FILTROS = [
 ];
 const DIAS = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
 
+/* Sistema de movimento (motion.js). Se não carregar, tudo funciona sem animação. */
+const M = window.IJMotion || new Proxy({}, { get: (_, k) => (k === 'T' || k === 'E' ? undefined : k === 'openDialog' ? (d => d.showModal()) : k === 'closeDialog' ? ((d, v) => d.close(v)) : k === 'leave' ? (() => Promise.resolve()) : k === 'countUp' ? ((e, v, sfx = '') => { e.textContent = v + sfx; }) : () => null) });
+
 const KEYS = { session: 'ij.session', theme: 'ij.theme', drafts: 'ij.rascunhos', metas: 'ij.metas', fotos: 'ij.fotos', unidade: 'ij.unidade' };
 // Chaves da versão antiga que guardavam "autenticado=true" no navegador.
 ['agCentroAuth', 'agCentroSuper', 'agCentroUser', 'agCentroOperadores', 'agCentro'].forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
@@ -80,7 +83,8 @@ const S = {
   metas: { diaria: 0, semanal: 0, mensal: 0, taxa: 0 },
   editing: null,
   editingOp: null,
-  pinTarget: null
+  pinTarget: null,
+  conv: { status: '', op: '', q: '' }
 };
 
 /* ------------------------------------------------------------------ */
@@ -176,15 +180,53 @@ const store = {
 
 /* Toast */
 function toast(msg, type = 'info') {
-  const t = el('div', { class: `toast ${type}`, text: str(msg).slice(0, 300) });
-  byId('toasts').appendChild(t);
-  setTimeout(() => { t.classList.add('hide'); setTimeout(() => t.remove(), 300); }, type === 'error' ? 5000 : 3200);
+  const host = byId('toasts');
+  const ic = type === 'success' ? icon('check', 'toast-ic') : null;
+  const t = el('div', { class: `toast ${type}`, role: type === 'error' ? 'alert' : null }, ic, el('span', { text: str(msg).slice(0, 300) }));
+  while (host.children.length >= 3) host.firstElementChild.remove();
+  host.appendChild(t);
+  M.enter(t, { y: -18, scale: 0.96, duration: M.T ? M.T.spring : 400, easing: M.E ? M.E.spring : undefined });
+  if (ic) M.pop(ic, 1.35);
+  let gone = false;
+  const close = () => { if (gone) return; gone = true; M.leave(t, { y: -12 }).then(() => t.remove()); };
+  t.addEventListener('click', close); // toque para dispensar
+  setTimeout(close, type === 'error' ? 5000 : 3200);
+}
+
+/* Pico e fim: botão vira "sucesso" com check que estoura + confete */
+function flashSuccess(btn, text) {
+  if (!btn) return;
+  clearSuccess(btn);
+  btn._orig = btn.innerHTML;
+  btn._origClass = btn.className;
+  btn.classList.add('btn-success');
+  const ic = icon('check');
+  btn.replaceChildren(ic, document.createTextNode(' ' + text));
+  M.pop(ic, 1.45);
+  M.celebrate(btn);
+  btn._succ = setTimeout(() => clearSuccess(btn), 1600);
+}
+function clearSuccess(btn) {
+  if (!btn || !btn._succ) return;
+  clearTimeout(btn._succ);
+  btn._succ = null;
+  btn.innerHTML = btn._orig; // conteúdo estático original do botão
+  btn.className = btn._origClass;
+}
+/** Contador de lançamentos do dia (reforça a conquista). */
+function bumpDaily() {
+  const k = 'ij.hoje', today = toISO(new Date()), u = S.session ? S.session.user : '';
+  const c = store.get(k, {});
+  const n = c.d === today && c.u === u ? (c.n || 0) + 1 : 1;
+  store.set(k, { d: today, u, n });
+  return n;
 }
 
 /* Botão ocupado */
 function busy(btn, on, label) {
   if (!btn) return;
   if (on) {
+    clearSuccess(btn);
     btn.dataset.html = btn.innerHTML;
     btn.disabled = true;
     btn.replaceChildren(icon('refresh', 'spin'), document.createTextNode(' ' + (label || 'Aguarde…')));
@@ -194,7 +236,7 @@ function busy(btn, on, label) {
   }
 }
 
-function markInvalid(input, bad) { input.classList.toggle('invalid', !!bad); if (bad) input.focus(); return !bad; }
+function markInvalid(input, bad) { input.classList.toggle('invalid', !!bad); if (bad) { input.focus(); M.shake(input); } return !bad; }
 
 /* Confirmação */
 function confirmar(title, text, okLabel = 'Confirmar') {
@@ -205,7 +247,7 @@ function confirmar(title, text, okLabel = 'Confirmar') {
     byId('confirm-ok').textContent = okLabel;
     d.returnValue = '';
     d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
-    d.showModal();
+    M.openDialog(d);
   });
 }
 
@@ -316,10 +358,12 @@ function applyTheme(t) {
   const meta = $('meta[name="theme-color"]');
   if (meta) meta.content = t === 'dark' ? '#0d0f30' : '#f4f5fa';
 }
-function toggleTheme() {
+function toggleTheme(ev) {
   const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  const btn = ev && ev.currentTarget;
   store.set(KEYS.theme, t);
-  applyTheme(t);
+  if (btn) M.anticipate(btn.querySelector('.ic'), 'theme');
+  M.themeSwitch(() => applyTheme(t), btn); // círculo saindo do botão tocado
 }
 applyTheme(store.get(KEYS.theme) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 
@@ -346,6 +390,7 @@ function sessionExpired(msg) {
 async function showLogin() {
   byId('app').hidden = true;
   byId('screen-login').hidden = false;
+  M.enter($('.login-card'), { y: 24, scale: 0.97, duration: M.T ? M.T.screen : 380 });
   const sel = byId('login-user');
   const err = byId('login-error');
   const btn = byId('login-btn');
@@ -404,10 +449,12 @@ async function doLogin(ev) {
     store.set(KEYS.session, S.session);
     store.set('ij.lastUser', j.usuario);
     byId('login-pin').value = '';
+    await M.leave($('.login-card'), { y: -10, scale: 0.96 }); // continuidade: o cartão sai e o app entra
     enterApp();
   } catch (e) {
     err.textContent = e.message;
     err.hidden = false;
+    M.shake($('.login-card'));
     byId('login-pin').select();
   } finally {
     busy(btn, false);
@@ -437,7 +484,13 @@ function enterApp() {
   fillAssinatura();
   loadOperadores();
   updateProxLabel();
+  M.initIndicators();
+  M.wireDialogs();
+  S.page = null;
   go('agendar');
+  M.enter($('.topbar'), { y: -10 });
+  M.enter($('.nav'), { y: 16, delay: 60 });
+  if (window.IJTour) window.IJTour.offer();
 }
 
 async function loadOperadores(showToast) {
@@ -471,9 +524,14 @@ function fillAssinatura() {
 /* ------------------------------------------------------------------ */
 /* Navegação                                                           */
 /* ------------------------------------------------------------------ */
+const PAGES = ['agendar', 'agenda', 'painel', 'admin'];
 function go(page) {
   if (page === 'admin' && !isAdmin()) page = 'agendar';
+  const prev = S.page;
+  S.page = page;
   $$('.page').forEach(p => { p.hidden = p.id !== 'page-' + page; });
+  // Continuidade: a tela nova entra do lado em que fica no menu
+  if (prev !== page) M.slideIn(byId('page-' + page), prev == null ? 0 : (PAGES.indexOf(page) > PAGES.indexOf(prev) ? 1 : -1));
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
   window.scrollTo({ top: 0 });
   if (page === 'agenda') loadAgenda();
@@ -485,6 +543,7 @@ function setMode(mode) {
   S.mode = mode;
   $$('#mode-tabs .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
   ['rapido', 'completo', 'texto', 'mensagem'].forEach(m => { byId('panel-' + m).hidden = m !== mode; });
+  M.enter(byId('panel-' + mode), { y: 8 });
   if (mode === 'completo') renderDrafts();
 }
 
@@ -501,6 +560,7 @@ function setWhen(w) {
   S.when = w;
   $$('#r-quando .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.when === w));
   byId('r-data').hidden = w !== 'data';
+  if (w === 'data') M.enter(byId('r-data'), { y: -6 });
   if (w === 'data' && !byId('r-data').value) byId('r-data').value = toISO(nextBusinessDay());
 }
 
@@ -525,18 +585,21 @@ async function submitRapido(ev) {
   if (date.getDay() === 0 && !(await confirmar('Domingo?', `${toBR(date)} é domingo. Lançar mesmo assim?`, 'Lançar'))) return;
 
   const btn = byId('r-submit');
+  let ok = false;
   busy(btn, true, 'Lançando…');
   try {
     await saveAppointment({
       jovem: titleCase(jovem), responsavel: titleCase(resp), numero_responsavel: tel, numero_jovem: '',
       horario: hora, local: byId('unidade').value, data: toBR(date), isPuxada: toISO(date) === toISO(new Date())
     });
-    toast(`Agendado: ${titleCase(jovem)} · ${toBR(date)} às ${hora}`, 'success');
+    ok = true;
+    toast(`Agendado: ${titleCase(jovem)} · ${toBR(date)} às ${hora} — ${bumpDaily()}º de hoje 🎉`, 'success');
     clearRapido();
   } catch (e) {
     toast(e.message, 'error');
   } finally {
     busy(btn, false);
+    if (ok) flashSuccess(btn, 'Agendado!');
   }
 }
 function clearRapido() {
@@ -558,7 +621,9 @@ function addDraft(puxada) {
   S.drafts.push({ id: uuid(), tipo: puxada ? 'PUXADA' : 'AMANHÃ', jovem: '', nasc: '', responsavel: '', tel_resp: '', tel_jovem: '', data: toISO(d), horario: '', irmaos: '', codigo: '', lancado: false });
   saveDrafts();
   renderDrafts();
-  const last = $('#c-list .card:last-child input');
+  const lastCard = $('#c-list .card:last-child');
+  M.enter(lastCard, { y: 14, scale: 0.98, duration: M.T ? M.T.spring : 400, easing: M.E ? M.E.springSoft : undefined });
+  const last = lastCard && lastCard.querySelector('input');
   if (last) last.focus();
 }
 
@@ -580,7 +645,8 @@ function renderDrafts() {
     const rm = el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Remover', onclick: async () => {
       if ((r.jovem || r.responsavel) && !(await confirmar('Remover rascunho?', r.jovem || 'Este rascunho será apagado.', 'Remover'))) return;
       S.drafts = S.drafts.filter(x => x.id !== r.id);
-      saveDrafts(); renderDrafts();
+      saveDrafts();
+      M.leave(rm.closest('.card'), { y: 0, x: -24 }).then(renderDrafts);
     } }, icon('trash'));
     list.append(el('div', { class: 'card' },
       el('div', { class: 'rec-head' },
@@ -661,8 +727,11 @@ function generateMessages(tipo) {
         delete btnSave.dataset.html;
         btnSave.disabled = true;
         btnSave.className = 'btn btn-ok grow';
-        btnSave.replaceChildren(icon('check'), document.createTextNode('Lançado'));
-        toast(`${titleCase(r.jovem)} lançado na planilha.`, 'success');
+        const okIc = icon('check');
+        btnSave.replaceChildren(okIc, document.createTextNode('Lançado'));
+        M.pop(okIc, 1.45);
+        M.celebrate(btnSave);
+        toast(`${titleCase(r.jovem)} lançado na planilha — ${bumpDaily()}º de hoje 🎉`, 'success');
         renderDrafts();
       } catch (e) {
         busy(btnSave, false);
@@ -674,11 +743,12 @@ function generateMessages(tipo) {
       ta,
       el('div', { class: 'row wrap' },
         el('button', { type: 'button', class: 'btn btn-ghost grow', onclick: () => copy(msg) }, icon('copy'), 'Copiar'),
-        el('a', { class: 'btn btn-whats grow', href: waLink(r.tel_resp, msg), target: '_blank', rel: 'noopener noreferrer' }, icon('msg'), 'WhatsApp'),
+        el('a', { class: 'btn btn-whats grow', href: waLink(r.tel_resp, msg), target: '_blank', rel: 'noopener noreferrer', onclick: e => M.anticipate(e.currentTarget.querySelector('.ic'), 'send') }, icon('msg'), 'WhatsApp'),
         btnSave)));
   });
   toast(`${validos.length} mensagem(ns) gerada(s).`, 'success');
-  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  M.stagger(box);
+  box.scrollIntoView({ behavior: M.reduced && M.reduced() ? 'auto' : 'smooth', block: 'start' });
 }
 
 async function copy(text) {
@@ -763,6 +833,8 @@ function analisarTexto() {
   b.className = 'badge ' + (p.score >= 4 ? 't-ok' : p.score >= 3 ? 't-warn' : 't-bad');
   b.textContent = p.score >= 4 ? 'Boa leitura' : p.score >= 3 ? 'Revise' : 'Incompleto';
   byId('t-preview').hidden = false;
+  M.enter(byId('t-preview'), { y: 14 });
+  M.pop(b, 1.2);
   if (!p.sure) toast('Não achei a data no texto: usei o próximo dia útil. Confira.', 'warning');
   byId('t-preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -783,7 +855,9 @@ async function submitTexto(ev) {
       jovem: titleCase(jovem), responsavel: titleCase(resp), numero_responsavel: tel, numero_jovem: '',
       horario: hora, local: byId('t-local').value, data: toBR(date), isPuxada: toISO(date) === toISO(new Date())
     });
-    toast(`Agendado para ${toBR(date)} às ${hora}.`, 'success');
+    busy(btn, false);
+    M.celebrate(btn);
+    toast(`Agendado para ${toBR(date)} às ${hora} — ${bumpDaily()}º de hoje 🎉`, 'success');
     limparTexto();
   } catch (e) { toast(e.message, 'error'); }
   finally { busy(btn, false); }
@@ -807,6 +881,7 @@ function submitMensagem(ev) {
   const u = UNIDADES[local] || UNIDADES.Centro;
   const nome = assinatura(byId('m-assinatura').value || S.session.user, local);
   const msg = `*${weekday(date)}, ${toBR(date)}, às ${hora}*, ${titleCase(jovem)} e responsável devem comparecer à *${u.endereco}*, para o *Teste Vocacional e Cadastramento Gratuito* ao Mercado de Trabalho. Apresentem *RG, comprovante de residência* e procurem por *${nome}*. A presença de ambos é indispensável: o não comparecimento implica no bloqueio de futuras oportunidades no projeto.\n\n${u.ref}`;
+  M.anticipate($('#panel-mensagem button[type="submit"] .ic'), 'send');
   window.open(waLink(tel, msg), '_blank', 'noopener,noreferrer');
   toast('Abrindo WhatsApp…', 'success');
 }
@@ -833,7 +908,7 @@ async function loadAgenda() {
     if (seq !== agendaSeq) return; // o usuário trocou de data no meio
     S.agenda.items = items;
     if (toISO(d) === toISO(new Date())) S.today = items;
-    renderAgenda();
+    renderAgenda(true);
   } catch (e) {
     if (seq !== agendaSeq) return;
     byId('a-list').replaceChildren(el('div', { class: 'empty' }, el('div', { text: e.message }),
@@ -841,7 +916,7 @@ async function loadAgenda() {
   }
 }
 
-function renderAgenda() {
+function renderAgenda(animate) {
   const items = S.agenda.items;
   const chips = byId('a-chips');
   chips.replaceChildren(...FILTROS.map(f => el('button', {
@@ -858,8 +933,9 @@ function renderAgenda() {
 
   const box = byId('a-list');
   box.replaceChildren();
-  if (!list.length) { box.append(el('div', { class: 'empty', text: items.length ? 'Nada com esse filtro.' : 'Nenhum agendamento nesta data.' })); return; }
+  if (!list.length) { box.append(el('div', { class: 'empty', text: items.length ? 'Nada com esse filtro.' : 'Nenhum agendamento nesta data.' })); if (animate) M.enter(box.firstChild); return; }
   list.forEach(item => box.append(appointmentCard(item)));
+  if (animate) M.stagger(box); // cascata só quando os dados chegam (não a cada letra digitada)
 }
 
 function appointmentCard(item) {
@@ -871,6 +947,12 @@ function appointmentCard(item) {
   sel.addEventListener('change', () => changeStatus(item, sel, card));
 
   const tel = normPhone(item.telefone_resp);
+  // Ação mais frequente da agenda: confirmar com 1 toque
+  const podeConfirmar = ['', 'PUXADA', 'REAGENDAR', 'NÃO ATENDEU'].includes(str(item.situacao));
+  const btnOk = podeConfirmar ? el('button', {
+    type: 'button', class: 'icon-btn sm btn-confirm', 'aria-label': 'Confirmar', title: 'Confirmar',
+    onclick: () => { sel.value = 'CONFIRMADA'; changeStatus(item, sel, card, btnOk); }
+  }, icon('check')) : null;
   card.append(
     el('div', { class: 'appt-time', text: str(item.horario) || '--:--' }),
     el('div', { class: 'appt-body' },
@@ -881,26 +963,34 @@ function appointmentCard(item) {
         localOf(item) ? el('span', { text: localOf(item) }) : null),
       el('div', { class: 'appt-actions' },
         sel,
+        btnOk,
         el('button', { type: 'button', class: 'icon-btn sm', 'aria-label': 'Editar', onclick: () => openEdit(item) }, icon('edit')),
         isPhone(tel) ? el('a', { class: 'icon-btn sm', href: waLink(tel, ''), target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'WhatsApp' }, icon('msg')) : null)));
   return card;
 }
 
-async function changeStatus(item, sel, card) {
+async function changeStatus(item, sel, card, fromBtn) {
   const old = str(item.situacao), novo = sel.value;
   if (!item.rowId || !item.sheetName) { sel.value = old; return toast('Registro sem identificação de linha.', 'error'); }
   sel.disabled = true;
+  if (fromBtn) fromBtn.disabled = true;
   try {
     await must(api.post({ action: 'updateStatus', rowId: str(item.rowId), sheetName: str(item.sheetName), codigo: str(item.codigo), newStatus: novo }));
     item.situacao = novo;
-    card.className = `card appt s-${statusInfo(novo).tone}`;
-    toast('Status atualizado.', 'success');
+    const fresh = appointmentCard(item);
+    if (card.isConnected) card.replaceWith(fresh);
+    M.pop(fresh, 1.03);
+    if (CONFIRMADOS.includes(novo)) {
+      M.celebrate(fromBtn && fromBtn.isConnected ? fromBtn : fresh.querySelector('select'));
+      toast(`${str(item.jovem) || 'Agendamento'}: ${statusInfo(novo).label.toLowerCase()} 🎉`, 'success');
+    } else toast('Status atualizado.', 'success');
     renderAgendaChipsOnly();
   } catch (e) {
     sel.value = old;
-    toast(e.message, 'error');
-  } finally {
     sel.disabled = false;
+    if (fromBtn) fromBtn.disabled = false;
+    M.shake(card);
+    toast(e.message, 'error');
   }
 }
 function renderAgendaChipsOnly() {
@@ -918,7 +1008,7 @@ function openEdit(item) {
   byId('e-tel-jovem').value = str(item.telefone_jovem);
   byId('e-local').value = UNIDADES[localOf(item)] ? localOf(item) : 'Centro';
   $$('#edit-form .invalid').forEach(i => i.classList.remove('invalid'));
-  byId('dlg-edit').showModal();
+  M.openDialog(byId('dlg-edit'));
 }
 
 async function saveEdit(ev) {
@@ -943,7 +1033,7 @@ async function saveEdit(ev) {
     const j = await must(api.post(payload));
     if (j.data && j.data.sheetName) { item.sheetName = j.data.sheetName; item.rowId = j.data.rowId; }
     Object.assign(item, { jovem: payload.jovem, responsavel: payload.responsavel, data, horario: hora, telefone_resp: telR, telefone_jovem: telJ, local: payload.local });
-    byId('dlg-edit').close();
+    M.closeDialog(byId('dlg-edit'));
     toast(j.message || 'Agendamento atualizado.', 'success');
     if (brToISO(data) !== toISO(S.agenda.date)) S.agenda.items = S.agenda.items.filter(x => x !== item);
     renderAgenda();
@@ -965,7 +1055,12 @@ function countBy(data) {
     reag: data.filter(a => s(a) === 'REAGENDAR').length
   };
 }
-const kpi = (v, l, c = '') => el('div', { class: 'kpi ' + c }, el('div', { class: 'kpi-v', text: String(v) }), el('div', { class: 'kpi-l', text: l }));
+function kpi(v, l, c = '') {
+  const num = el('div', { class: 'kpi-v', text: '0' });
+  const m = /^(\d+)(.*)$/.exec(String(v));
+  if (m) M.countUp(num, +m[1], m[2]); else num.textContent = String(v);
+  return el('div', { class: 'kpi ' + c }, num, el('div', { class: 'kpi-l', text: l }));
+}
 
 async function loadPainel() {
   byId('p-kpis').replaceChildren(loadingBox());
@@ -978,10 +1073,12 @@ async function loadPainel() {
     byId('p-kpis').replaceChildren(
       kpi(c.total, 'Total'), kpi(c.ok, 'Confirm.', 'c-ok'), kpi(c.pend, 'Pendentes', 'c-warn'),
       kpi(c.pux, 'Puxadas', 'c-orng'), kpi(c.reag, 'Reagendar', 'c-info'), kpi(c.canc, 'Canc./N.A.', 'c-bad'));
+    M.stagger(byId('p-kpis'));
     const parts = [['ok', c.ok, 'Confirmados'], ['warn', c.pend, 'Pendentes'], ['orng', c.pux, 'Puxadas'], ['info', c.reag, 'Reagendar'], ['bad', c.canc, 'Cancelados / não atendeu']];
     const other = c.total - parts.reduce((s, p) => s + p[1], 0);
     if (other > 0) parts.push(['gray', other, 'Outros']);
     byId('p-bar').replaceChildren(...parts.filter(p => p[1]).map(p => el('div', { class: 'bg-' + p[0], style: { width: (p[1] / Math.max(1, c.total) * 100) + '%' }, title: p[2] })));
+    M.play(byId('p-bar'), 'grow', [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 600, easing: M.E ? M.E.out : 'ease-out' });
     byId('p-legend').replaceChildren(...parts.filter(p => p[1]).map(p => el('span', {}, el('i', { class: 'bg-' + p[0] }), `${p[2]}: ${p[1]}`)));
     byId('p-total-label').textContent = isAdmin() ? 'toda a equipe' : 'seus agendamentos';
     byId('p-amanha').textContent = String(amanha.length);
@@ -1005,7 +1102,7 @@ function openPin(targetId) {
   const op = targetId ? opById(targetId) : null;
   byId('pin-remove').hidden = own || !(op && op.temPin);
   ['pin-atual', 'pin-novo', 'pin-novo2'].forEach(id => { byId(id).value = ''; byId(id).classList.remove('invalid'); });
-  byId('dlg-pin').showModal();
+  M.openDialog(byId('dlg-pin'));
 }
 async function savePin(ev) {
   ev.preventDefault();
@@ -1023,7 +1120,7 @@ async function savePin(ev) {
       const op = opById(S.pinTarget); if (op) op.temPin = true;
       renderEquipe();
     }
-    byId('dlg-pin').close();
+    M.closeDialog(byId('dlg-pin'));
     toast('PIN salvo.', 'success');
   } catch (e) { toast(e.message, 'error'); }
   finally { busy(btn, false); }
@@ -1033,7 +1130,7 @@ async function removePin() {
   try {
     await must(api.post({ action: 'removerPin', usuario: S.pinTarget }));
     const op = opById(S.pinTarget); if (op) op.temPin = false;
-    byId('dlg-pin').close();
+    M.closeDialog(byId('dlg-pin'));
     renderEquipe();
     toast('PIN removido.', 'success');
   } catch (e) { toast(e.message, 'error'); }
@@ -1077,10 +1174,19 @@ function renderAdmin() {
   const ativos = new Set(data.map(a => a.operador)).size;
   const kp = byId('ad-kpis');
   kp.classList.add('k4');
-  kp.replaceChildren(kpi(c.total, 'Total'), kpi(c.ok, 'Confirmados', 'c-ok'), kpi(taxa + '%', 'Taxa', S.metas.taxa && taxa < S.metas.taxa ? 'c-bad' : 'c-info'), kpi(ativos, 'Operadores ativos'));
+  // "Confirmados" é clicável e destacado: abre a relação de quem converteu
+  const okNum = el('div', { class: 'kpi-v', text: '0' });
+  M.countUp(okNum, c.ok);
+  const okBtn = el('button', { type: 'button', class: 'kpi kpi-btn c-ok', id: 'ad-kpi-conv', 'aria-label': `Ver os ${c.ok} convertidos do período` },
+    okNum, el('div', { class: 'kpi-l', text: 'Confirmados' }), el('div', { class: 'kpi-hint' }, 'Ver lista', icon('chevron')));
+  okBtn.addEventListener('click', () => openConv(okBtn));
+  kp.replaceChildren(kpi(c.total, 'Total'), okBtn, kpi(taxa + '%', 'Taxa', S.metas.taxa && taxa < S.metas.taxa ? 'c-bad' : 'c-info'), kpi(ativos, 'Operadores ativos'));
+  M.stagger(kp);
+  if (!S.convHinted && c.ok) { S.convHinted = true; setTimeout(() => M.attention(okBtn), 500); }
   renderRanking();
   renderEquipe();
   renderRegistros();
+  if (byId('dlg-conv').open) renderConv(false);
 }
 
 function metaDoPeriodo() {
@@ -1119,6 +1225,7 @@ function renderRanking() {
         el('div', { class: 'progress' }, bar)),
       el('div', { class: 'rank-rate', style: { color: safeColor(op.cor) }, text: taxa + '%' })));
   });
+  M.stagger(box);
 }
 
 function avatarFor(op, cls = '') {
@@ -1168,17 +1275,126 @@ function renderRegistros() {
 }
 
 /* Exportação CSV (protegida contra injeção de fórmula no Excel) */
-function exportCSV() {
-  if (!S.admin.data.length) return toast('Sem dados para exportar.', 'warning');
+function exportCSV(rows = S.admin.data, nome = 'agendamentos_centro') {
+  if (!rows.length) return toast('Sem dados para exportar.', 'warning');
   const cols = [['data', 'Data'], ['horario', 'Horário'], ['operador', 'Operador'], ['jovem', 'Jovem'], ['responsavel', 'Responsável'], ['telefone_resp', 'Tel. responsável'], ['telefone_jovem', 'Tel. jovem'], ['local', 'Unidade'], ['situacao', 'Status']];
   const cell = v => { let s = str(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
-  const lines = [cols.map(c => cell(c[1])).join(';')].concat(S.admin.data.map(a => cols.map(([k]) => cell(k === 'data' ? anyToBR(a[k]) : k === 'local' ? localOf(a) : a[k])).join(';')));
+  const lines = [cols.map(c => cell(c[1])).join(';')].concat(rows.map(a => cols.map(([k]) => cell(k === 'data' ? anyToBR(a[k]) : k === 'local' ? localOf(a) : a[k])).join(';')));
   const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
-  const link = el('a', { href: url, download: `agendamentos_centro_${toISO(new Date())}.csv` });
+  const link = el('a', { href: url, download: `${nome}_${toISO(new Date())}.csv` });
   document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
   toast('CSV exportado.', 'success');
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Convertidos (gerência): relação de quem confirmou / já veio         */
+/* ------------------------------------------------------------------ */
+const CONV_STATUS = [
+  { v: '', label: 'Todos' },
+  { v: 'CONFIRMADA', label: 'Confirmada' },
+  { v: 'JÁ VEIO', label: 'Já veio' },
+  { v: 'MATRICULA', label: 'Matrícula' }
+];
+
+function periodLabel() {
+  const [s, e] = periodRange();
+  if (!s || !e) return '';
+  return toISO(s) === toISO(e) ? `${weekday(s)}, ${toBR(s)}` : `${toBR(s)} a ${toBR(e)}`;
+}
+
+function openConv(from) {
+  if (!isAdmin()) return;
+  S.conv = { status: '', op: '', q: '' };
+  byId('conv-search').value = '';
+  byId('conv-period').textContent = periodLabel();
+  renderConv(true);
+  M.openDialog(byId('dlg-conv'), from); // cresce a partir do cartão tocado
+}
+
+function convBase() {
+  return S.admin.data.filter(a => CONFIRMADOS.includes(str(a.situacao)));
+}
+function convFiltered(ignoreOp) {
+  const q = norm(S.conv.q);
+  return convBase()
+    .filter(a => !S.conv.status || str(a.situacao) === S.conv.status)
+    .filter(a => ignoreOp || !S.conv.op || a.operador === S.conv.op)
+    .filter(a => !q || norm([a.jovem, a.responsavel, a.operador, a.telefone_resp].join(' ')).includes(q));
+}
+
+function renderConv(animate) {
+  const base = convBase();
+  const total = S.admin.data.length;
+
+  // Filtros por status (só mostra Matrícula se existir)
+  const chips = byId('conv-chips');
+  chips.replaceChildren(...CONV_STATUS
+    .map(st => ({ ...st, n: st.v ? base.filter(a => str(a.situacao) === st.v).length : base.length }))
+    .filter(st => !st.v || st.n || st.v !== 'MATRICULA')
+    .map(st => el('button', {
+      type: 'button', class: 'chip' + (S.conv.status === st.v ? ' active' : ''), 'aria-pressed': String(S.conv.status === st.v),
+      onclick: () => { S.conv.status = st.v; renderConv(false); M.pop(byId('conv-total'), 1.12); }
+    }, st.label, el('b', { text: String(st.n) }))));
+
+  // Número principal
+  const scope = convFiltered(true);
+  M.countUp(byId('conv-total'), scope.length);
+  const rate = total ? Math.round(base.length / total * 100) : 0;
+  const rateTxt = byId('conv-rate');
+  rateTxt.replaceChildren(
+    document.createTextNode(S.conv.status ? `com status ${statusInfo(S.conv.status).label.toLowerCase()} · ` : 'convertidos · '),
+    el('b', { text: `${rate}%` }), document.createTextNode(` de conversão (${base.length} de ${total} agendamentos)`));
+
+  // Ranking de conversões por operador
+  const totais = {};
+  S.admin.data.forEach(a => { totais[a.operador] = (totais[a.operador] || 0) + 1; });
+  const porOp = {};
+  scope.forEach(a => { porOp[a.operador] = (porOp[a.operador] || 0) + 1; });
+  const ranking = Object.entries(porOp).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const max = ranking.length ? ranking[0][1] : 1;
+  const rk = byId('conv-rank');
+  rk.replaceChildren();
+  if (!ranking.length) rk.append(el('div', { class: 'empty', text: 'Ninguém converteu neste período ainda.' }));
+  ranking.forEach(([id, n], i) => {
+    const op = opById(id) || { nome: id, cor: '#64748b' };
+    const t = totais[id] || n;
+    const sel = S.conv.op === id;
+    rk.append(el('button', {
+      type: 'button', class: 'conv-op' + (i === 0 ? ' top' : '') + (sel ? ' sel' : ''), 'aria-pressed': String(sel),
+      title: sel ? 'Mostrar todos' : `Ver só ${op.nome}`,
+      onclick: () => { S.conv.op = sel ? '' : id; renderConv(false); M.stagger(byId('conv-list'), { y: 8 }); }
+    },
+      el('div', { class: 'rank-pos', text: ['🥇', '🥈', '🥉'][i] || `${i + 1}º` }),
+      el('div', { class: 'rank-body' },
+        el('div', { class: 'rank-name', text: op.nome }),
+        el('div', { class: 'rank-sub', text: `${n} de ${t} agendados · ${t ? Math.round(n / t * 100) : 0}%` }),
+        el('div', { class: 'progress' }, el('div', { style: { width: Math.round(n / max * 100) + '%' } }))),
+      el('div', { class: 'conv-op-n' }, String(n), el('small', { text: 'conv.' }))));
+  });
+
+  // Relação
+  const rows = convFiltered(false).sort((a, b) =>
+    (brToISO(anyToBR(b.data)) || '').localeCompare(brToISO(anyToBR(a.data)) || '') || str(a.horario).localeCompare(str(b.horario)));
+  const show = rows.slice(0, 300);
+  const opSel = S.conv.op ? (opById(S.conv.op) || { nome: S.conv.op }).nome : '';
+  byId('conv-count').textContent = (opSel ? `${opSel} · ` : '') + (rows.length > show.length ? `${show.length} de ${rows.length}` : `${rows.length} jovem(ns)`);
+  byId('conv-clear-op').hidden = !S.conv.op;
+  const list = byId('conv-list');
+  list.replaceChildren(...show.map(a => {
+    const st = statusInfo(a.situacao);
+    const tel = normPhone(a.telefone_resp);
+    return el('div', { class: 'card conv-item' },
+      el('div', { class: 'reg-name', text: str(a.jovem) || 'Sem nome' }),
+      el('div', { class: 'reg-sub' },
+        `${anyToBR(a.data)} · ${str(a.horario)} · ${a.operador}` + (str(a.responsavel) ? ` · Resp: ${str(a.responsavel)} ` : ' '),
+        tel ? el('a', { href: 'tel:+' + tel, text: fmtPhone(tel) }) : null),
+      el('span', { class: 'badge t-' + st.tone, text: st.label }));
+  }));
+  if (!rows.length) list.append(el('div', { class: 'empty', text: 'Nada com esse filtro.' }));
+  if (animate) { M.stagger(rk, { y: 8 }); M.stagger(list, { y: 8 }); }
 }
 
 /* Operadores */
@@ -1199,7 +1415,7 @@ function openOp(id) {
   byId('op-cor').value = op ? safeColor(op.cor) : '#2563eb';
   refreshOpPhoto();
   $$('#op-form .invalid').forEach(i => i.classList.remove('invalid'));
-  byId('dlg-op').showModal();
+  M.openDialog(byId('dlg-op'));
 }
 function refreshOpPhoto() {
   const id = byId('op-id').value.trim().toUpperCase() || '?';
@@ -1259,7 +1475,7 @@ async function saveOp(ev) {
       if (pendingPhoto) fotos[id] = pendingPhoto; else delete fotos[id];
       store.set(KEYS.fotos, fotos);
     }
-    byId('dlg-op').close();
+    M.closeDialog(byId('dlg-op'));
     fillAssinatura();
     renderEquipe();
     toast('Operador salvo na planilha.', 'success');
@@ -1287,14 +1503,14 @@ function openMetas() {
   byId('meta-semanal').value = S.metas.semanal || '';
   byId('meta-mensal').value = S.metas.mensal || '';
   byId('meta-taxa').value = S.metas.taxa || '';
-  byId('dlg-metas').showModal();
+  M.openDialog(byId('dlg-metas'));
 }
 function saveMetas(ev) {
   ev.preventDefault();
   const n = (id, max) => Math.max(0, Math.min(max, parseInt(byId(id).value, 10) || 0));
   S.metas = { diaria: n('meta-diaria', 999), semanal: n('meta-semanal', 9999), mensal: n('meta-mensal', 99999), taxa: n('meta-taxa', 100) };
   store.set(KEYS.metas, S.metas);
-  byId('dlg-metas').close();
+  M.closeDialog(byId('dlg-metas'));
   if (S.admin.data.length) renderAdmin();
   toast('Metas salvas neste aparelho.', 'success');
 }
@@ -1338,6 +1554,7 @@ function bind() {
   byId('panel-mensagem').addEventListener('submit', submitMensagem);
 
   $$('#a-days .seg-btn').forEach(b => b.addEventListener('click', () => { S.agenda.date = addDays(new Date(), +b.dataset.days); loadAgenda(); }));
+  byId('btn-help').addEventListener('click', e => { if (window.IJTour) window.IJTour.start(e.currentTarget); });
   byId('a-date').addEventListener('change', e => { const d = parseISO(e.target.value); if (d) { S.agenda.date = d; loadAgenda(); } });
   byId('a-refresh').addEventListener('click', loadAgenda);
   let t;
@@ -1369,7 +1586,13 @@ function bind() {
     ['ranking', 'equipe', 'registros'].forEach(k => { byId('ad-tab-' + k).hidden = k !== b.dataset.tab; });
   }));
   byId('ad-search').addEventListener('input', () => renderRegistros());
-  byId('ad-export').addEventListener('click', exportCSV);
+  byId('ad-export').addEventListener('click', () => exportCSV());
+  byId('conv-export').addEventListener('click', () => exportCSV(convFiltered(false), 'convertidos_centro'));
+  byId('conv-clear-op').addEventListener('click', () => { S.conv.op = ''; renderConv(false); });
+  let tc;
+  byId('conv-search').addEventListener('input', e => { clearTimeout(tc); tc = setTimeout(() => { S.conv.q = e.target.value; renderConv(false); }, 150); });
+  // Antecipação nos botões de atualizar: recua e gira
+  ['a-refresh', 'p-refresh', 'ad-sync-op'].forEach(id => byId(id).addEventListener('click', e => M.anticipate(e.currentTarget.querySelector('.ic'), 'spin')));
   byId('ad-metas').addEventListener('click', openMetas);
   byId('metas-form').addEventListener('submit', saveMetas);
   byId('ad-add-op').addEventListener('click', () => openOp(null));
@@ -1381,11 +1604,12 @@ function bind() {
   byId('op-id').addEventListener('input', refreshOpPhoto);
 
   // Fechar diálogos
-  $$('dialog [data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
+  $$('dialog [data-close]').forEach(b => b.addEventListener('click', () => M.closeDialog(b.closest('dialog'))));
+  $$('#dlg-confirm [data-value]').forEach(b => b.addEventListener('click', () => M.closeDialog(byId('dlg-confirm'), b.dataset.value)));
   $$('dialog').forEach(d => d.addEventListener('click', e => {
     if (e.target !== d) return;
     const r = d.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) M.closeDialog(d, '');
   }));
 
   // Máscara de data nos campos de texto DD/MM/AAAA
@@ -1407,6 +1631,13 @@ function bind() {
 /* ------------------------------------------------------------------ */
 /* Início                                                              */
 /* ------------------------------------------------------------------ */
+/* API mínima para o tutorial (tutorial.js) */
+window.IJApp = {
+  go, setMode, setWhen, isAdmin, M, store,
+  user: () => (S.session ? S.session.user : ''),
+  inApp: () => !!S.session && !byId('app').hidden
+};
+
 function init() {
   bind();
   loadDrafts();

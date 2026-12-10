@@ -38,6 +38,9 @@
   <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/></symbol>
   <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M16 3.1a4 4 0 0 1 0 7.8M23 21v-2a4 4 0 0 0-3-3.9"/></symbol>
+ <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
   <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M16 16l-4-4-4 4M12 12v9"/><path d="M20.4 18.4A5 5 0 0 0 18 9h-1.3A8 8 0 1 0 3 16.3"/></symbol>
 </svg>
 
@@ -69,6 +72,7 @@
       <p id="login-error" class="alert alert-bad" hidden></p>
       <button id="login-btn" type="submit" class="btn btn-accent btn-lg btn-block" disabled>Entrar</button>
     </form>
+    <button id="login-tour" type="button" class="btn btn-ghost btn-sm btn-block login-tour" aria-pressed="false"><svg class="ic"><use href="#i-help"/></svg> Primeira vez aqui? Ver tutorial</button>
     <button id="login-theme" type="button" class="btn btn-ghost btn-sm login-theme" aria-label="Alternar tema"><svg class="ic"><use href="#i-moon"/></svg> Tema</button>
   </div>
 </section>
@@ -84,6 +88,7 @@
       </div>
     </div>
     <div class="topbar-actions">
+      <button id="btn-help" type="button" class="icon-btn" aria-label="Tutorial: como usar o app" title="Tutorial"><svg class="ic"><use href="#i-help"/></svg></button>
       <button id="btn-theme" type="button" class="icon-btn" aria-label="Alternar tema"><svg class="ic"><use href="#i-moon"/></svg></button>
       <button id="btn-logout" type="button" class="icon-btn" aria-label="Sair"><svg class="ic"><use href="#i-logout"/></svg></button>
     </div>
@@ -100,6 +105,12 @@
 
     <!-- ========== AGENDAR ========== -->
     <section id="page-agendar" class="page">
+      <div id="tour-home" class="card tour-card-home" hidden>
+        <span class="tc-ico" aria-hidden="true">👋</span>
+        <div class="tc-txt"><b>Novo por aqui?</b>Aprenda a usar o app em 1 minuto.</div>
+        <button type="button" id="tour-home-go" class="btn btn-accent btn-sm">Ver tutorial</button>
+        <button type="button" id="tour-home-x" class="icon-btn sm" aria-label="Agora não"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
       <div class="page-head">
         <h1>Novo agendamento</h1>
         <label class="unit-pick">
@@ -135,7 +146,7 @@
           </div>
           <input id="r-data" type="date" class="mt-8" hidden>
         </div>
-        <div class="row">
+        <div class="row cta-row">
           <button type="submit" id="r-submit" class="btn btn-accent btn-lg grow"><svg class="ic"><use href="#i-check"/></svg>Lançar agendamento</button>
           <button type="button" id="r-clear" class="btn btn-ghost btn-lg">Limpar</button>
         </div>
@@ -378,18 +389,46 @@
   </form>
 </dialog>
 
+<dialog id="dlg-conv" class="sheet sheet-lg" aria-labelledby="conv-title">
+  <div class="stack">
+    <div class="sheet-head">
+      <div><h2 id="conv-title">Convertidos</h2><div class="muted small" id="conv-period"></div></div>
+      <button type="button" class="icon-btn" data-close aria-label="Fechar"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="conv-hero">
+      <div class="conv-num" id="conv-total">0</div>
+      <div class="conv-hero-txt" id="conv-rate"></div>
+    </div>
+    <div class="chips" id="conv-chips" role="group" aria-label="Filtrar por status"></div>
+    <div class="list-title">Ranking de conversões</div>
+    <div id="conv-rank" class="stack-sm"></div>
+    <div class="conv-filter-note">
+      <div class="list-title" id="conv-count"></div>
+      <button type="button" id="conv-clear-op" class="btn btn-ghost btn-sm" hidden>Ver todos</button>
+    </div>
+    <div class="search">
+      <svg class="ic"><use href="#i-search"/></svg>
+      <input id="conv-search" type="search" placeholder="Buscar jovem, responsável ou operador" autocomplete="off">
+    </div>
+    <div id="conv-list" class="stack-sm"></div>
+    <button type="button" id="conv-export" class="btn btn-ghost btn-block"><svg class="ic"><use href="#i-download"/></svg>Exportar esta lista (CSV)</button>
+  </div>
+</dialog>
+
 <dialog id="dlg-confirm" class="sheet sheet-sm">
   <form method="dialog" class="stack">
     <h2 id="confirm-title">Confirmar</h2>
     <p id="confirm-text" class="muted"></p>
     <div class="row">
-      <button value="cancel" class="btn btn-ghost grow">Cancelar</button>
-      <button value="ok" id="confirm-ok" class="btn btn-danger grow">Confirmar</button>
+      <button type="button" data-value="cancel" class="btn btn-ghost grow">Cancelar</button>
+      <button type="button" data-value="ok" id="confirm-ok" class="btn btn-danger grow">Confirmar</button>
     </div>
   </form>
 </dialog>
 
 <script src="demo.js"></script>
+<script src="motion.js"></script>
 <script src="app.js"></script>
+<script src="tutorial.js"></script>
 </body>
 </html>

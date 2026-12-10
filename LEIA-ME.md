@@ -6,6 +6,9 @@ Site: https://horizontetele.github.io/AplicativoAgendamentoCentro/
 |---|---|
 | `index.html`, `app.css`, `app.js` | O site (telas, visual e funcionamento) |
 | `demo.js`, `demo.html` | Modo demonstração, com dados de exemplo e sem tocar na planilha |
+| `motion.js` | Animações (tempos e curvas padronizados; respeita “Reduzir movimento”) |
+| `tutorial.js` | Tutorial opcional para quem é novo (botão **?** no topo) |
+| `ANIMACOES.md` | Auditoria, antes/depois e checklist das animações |
 | `apps-script/Codigo.gs` | O código do Apps Script, para colar no editor do Google |
 
 ---
@@ -78,6 +81,9 @@ No Apps Script, troque `EXIGIR_LOGIN: false` por `EXIGIR_LOGIN: true`, salve e f
 | Às vezes "salvava" sem salvar | Se der erro, aparece o aviso |
 | Lançamentos duplicados quando a internet falhava | Não duplica mais |
 | Mudar a data para outro mês fazia o agendamento "sumir" | Ele vai para a aba do mês certo |
+| Confirmar exigia abrir a lista de status | Botão ✓ verde confirma com 1 toque na Agenda |
+| "Confirmados" na Gerência era só um número | Tocar nele mostra o ranking e a lista de quem converteu |
+| Quem chegava novo precisava de alguém explicando | Tutorial opcional no botão **?** (e na tela de entrada) |
 
 - **Gerência (RAIANE e WELKER):** entra sempre com PIN. Em **Gerência → Equipe → 🔑**, cria ou remove o PIN de qualquer operador.
 - **Operador:** pode criar ou trocar o próprio PIN em **Painel → Trocar PIN**.

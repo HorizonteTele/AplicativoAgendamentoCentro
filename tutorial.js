@@ -8,12 +8,35 @@
   'use strict';
   const A = () => window.IJApp;
   const M = () => (window.IJApp && window.IJApp.M) || window.IJMotion || {};
-  const KEY = u => 'ij.tour.' + (u || 'anon');
+  const KEY = (u, kind) => 'ij.tour.' + (kind === 'gestao' ? 'gestao.' : '') + (u || 'anon');
   const $ = s => document.querySelector(s);
   const wait = ms => new Promise(r => setTimeout(r, M().reduced && M().reduced() ? 0 : ms));
   const visible = el => !!el && !el.hidden && el.getClientRects().length > 0 && !el.closest('[hidden]');
 
-  function steps() {
+  async function waitFor(sel, ms = 4000) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { if ($(sel)) return; await new Promise(r => setTimeout(r, 120)); }
+  }
+  function stepsGestao() {
+    return [
+      { title: '✨ A nova Gerência', text: 'Painel e Gerência agora são uma tela só, feita para a gestão acompanhar a equipe. Vamos ver cada parte.' , prep: async () => { A().go('admin'); await waitFor('#ad-kpi-visitas'); } },
+      { target: '#ad-period', title: 'Escolha o período', text: 'Hoje, ontem, 7 ou 30 dias, ou um período seu. Tudo na tela acompanha essa escolha.' },
+      { target: '#ad-pend', title: 'Lista de presença', text: 'Confira com a lista física e marque “✓ Veio” ou “Não veio”. Fica amarela quando há dias anteriores sem marcar.' },
+      { target: '#ad-kpis', title: 'Funil', text: 'Agendados → Confirmados → Visitas → Matrículas. Mostra onde os jovens se perdem e compara com o período anterior (▲ ▼).' },
+      { target: '#ad-kpi-visitas', title: 'Visitas = quem já veio', text: 'A visita conta para quem agendou. Toque em qualquer cartão do funil para ver a lista e o ranking daquela etapa.' },
+      { target: '#ad-legend', title: 'Situação dos agendamentos', text: 'Toque num status (ex.: Pendente ou Reagendar) para ver exatamente quem está nele.' },
+      { target: '#ad-metric', title: 'Ranking', text: 'Escolha o que comparar: visitas, confirmados, agendados, matrículas ou comparecimento (de quem agendou, quantos vieram).' },
+      { target: () => ($('#ad-podium .pod') ? $('#ad-podium') : $('#ad-tab-ranking')), title: 'Ficha do operador', text: 'Toque num nome para ver os números da pessoa, as visitas que ela trouxe e o que ainda falta marcar.' },
+      { target: '#ad-chart-card', title: 'Por dia', text: 'Com 7 ou 30 dias aparece o gráfico: cinza são os agendados e verde as visitas. Toque num dia para ver só ele.' },
+      { target: '#ad-hours-card', title: 'Melhores horários', text: 'Em quais horários e dias da semana mais gente comparece. Ajuda a equipe a marcar melhor.' },
+      { target: '#ad-tabs', title: 'Equipe e registros', text: 'Cadastre operadores, defina PINs e veja todos os registros do período.' },
+      { target: '#ad-metas', title: 'Metas, planilha e PIN', text: '🎯 define as metas · ⬇ baixa a planilha (CSV) · 🔑 troca o seu PIN.' },
+      { title: 'Pronto! 🎉', text: 'Dica: comece o dia pela Lista de presença, assim o ranking de visitas fica sempre certo.', final: true }
+    ];
+  }
+
+  function steps(kind) {
+    if (kind === 'gestao') return stepsGestao();
     const admin = A().isAdmin();
     const firstCard = () => $('#a-list .appt') || $('#a-days');
     const list = [
@@ -30,10 +53,10 @@
         target: firstCard, prep: async () => { A().go('agenda'); await wait(900); },
         title: 'Atualize o status', text: 'Mude o status pelo seletor. O ✓ verde confirma com um toque, o ✏️ edita e o 💬 abre o WhatsApp.'
       },
-      { target: '.nav-item[data-page="painel"]', title: 'Painel', text: 'Seus números do dia, a meta e o lugar para trocar seu PIN.' }
-    ];
+      admin ? null : { target: '.nav-item[data-page="painel"]', title: 'Painel', text: 'Seus números do dia, a meta e o lugar para trocar seu PIN.' }
+    ].filter(Boolean);
     if (admin) {
-      list.push({ target: '#nav-admin', title: 'Gerência', text: 'Ranking da equipe, operadores e PINs. Toque no cartão “Confirmados” para ver a lista de quem converteu.' });
+      list.push({ target: '#nav-admin', title: 'Gerência', text: 'O painel da equipe: funil, ranking de visitas, ficha de cada operador e lista de presença. Ela tem um tour só dela.' });
     }
     list.push(
       { target: '#btn-theme', title: 'Tema claro ou escuro', text: 'Toque para trocar. O ? ao lado abre este tutorial de novo.' },
@@ -42,7 +65,7 @@
     return list;
   }
 
-  let ui = null, idx = 0, list = [], running = false, origin = null;
+  let ui = null, idx = 0, list = [], running = false, origin = null, kindNow = 'basico';
 
   function build() {
     const wrap = document.createElement('div');
@@ -98,10 +121,6 @@
     idx = i;
     const st = list[i];
     const my = ++show.seq;
-    if (st.prep) await st.prep();
-    if (my !== show.seq || !ui) return; // usuário avançou no meio (interrompível)
-    const t = st.target ? (typeof st.target === 'function' ? st.target() : $(st.target)) : null;
-    if (visible(t) && !t.closest('.nav')) t.scrollIntoView({ block: 'center', behavior: 'auto' });
     const { pop } = ui;
     pop.querySelector('.tour-count').textContent = `${i + 1} de ${list.length}`;
     pop.querySelector('#tour-title').textContent = st.title;
@@ -110,6 +129,10 @@
     pop.querySelector('.tour-back').disabled = i === 0;
     pop.querySelector('.tour-skip').hidden = !!st.final;
     pop.querySelector('.tour-next').textContent = st.final ? 'Começar' : (i === 0 ? 'Vamos lá' : 'Próximo');
+    if (st.prep) await st.prep();
+    if (my !== show.seq || !ui) return; // usuário avançou no meio (interrompível)
+    const t = st.target ? (typeof st.target === 'function' ? st.target() : $(st.target)) : null;
+    if (visible(t) && !t.closest('.nav')) t.scrollIntoView({ block: 'center', behavior: 'auto' });
     requestAnimationFrame(() => {
       place();
       M().enter && M().enter(pop, { x: dir * 18, y: 0, duration: M().T ? M().T.base : 240 });
@@ -128,12 +151,14 @@
   let raf = 0;
   const onMove = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
 
-  function start(from) {
+  function start(from, kind) {
     if (running || !A() || !A().inApp()) return;
+    kindNow = kind || (A().isAdmin() && A().page && A().page() === 'admin' ? 'gestao' : 'basico');
     running = true;
     origin = from || null;
     hideOffer();
-    list = steps();
+    hideOfferGestao();
+    list = steps(kindNow);
     idx = 0;
     ui = build();
     if (M().play) M().play(ui.wrap, 'enter', [{ opacity: 0 }, { opacity: 1 }], { duration: M().T ? M().T.base : 240, easing: M().E ? M().E.out : 'ease-out' });
@@ -152,10 +177,11 @@
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onMove);
     window.removeEventListener('scroll', onMove, true);
-    A().store.set(KEY(A().user()), done ? 'done' : 'skip');
+    A().store.set(KEY(A().user(), kindNow), done ? 'done' : 'skip');
     if (M().leave) await M().leave(cur.wrap, { y: 0, scale: 1 });
     cur.wrap.remove();
-    A().go('agendar');
+    A().go(kindNow === 'gestao' ? 'admin' : 'agendar');
+    if (kindNow === 'gestao') window.scrollTo(0, 0);
     if (origin && origin.focus) origin.focus({ preventScroll: true });
   }
 
@@ -177,12 +203,33 @@
     if (M().leave) M().leave(card, { y: -10 }).then(done); else done();
   }
 
+  /* Convite do tour da gestão (primeira vez na Gerência) */
+  function offerGestao() {
+    const card = $('#tour-gestao');
+    if (!card || !A() || !A().isAdmin() || running) return;
+    const seen = A().store.get(KEY(A().user(), 'gestao'));
+    if (seen) { card.hidden = true; return; }
+    if (!card.hidden) return;
+    card.hidden = false;
+    if (M().enter) M().enter(card, { y: -10, delay: 200 });
+  }
+  function hideOfferGestao(remember) {
+    const card = $('#tour-gestao');
+    if (!card || card.hidden) return;
+    if (remember) A().store.set(KEY(A().user(), 'gestao'), 'skip');
+    const done = () => { card.hidden = true; };
+    if (M().leave) M().leave(card, { y: -10 }).then(done); else done();
+  }
+
   document.addEventListener('DOMContentLoaded', wire);
   if (document.readyState !== 'loading') wire();
   function wire() {
     const go = $('#tour-home-go'), x = $('#tour-home-x');
     if (go && !go._w) { go._w = true; go.addEventListener('click', e => start(e.currentTarget)); }
     if (x && !x._w) { x._w = true; x.addEventListener('click', () => hideOffer(true)); }
+    const gg = $('#tour-gestao-go'), gx = $('#tour-gestao-x');
+    if (gg && !gg._w) { gg._w = true; gg.addEventListener('click', e => start(e.currentTarget, 'gestao')); }
+    if (gx && !gx._w) { gx._w = true; gx.addEventListener('click', () => hideOfferGestao(true)); }
     // Tela de entrada: marca para abrir o tutorial logo depois do login
     const lt = $('#login-tour');
     if (lt && !lt._w) {
@@ -198,5 +245,5 @@
     if (A() && A().inApp()) offer();
   }
 
-  window.IJTour = { start, offer, finish };
+  window.IJTour = { start, offer, offerGestao, finish };
 })();

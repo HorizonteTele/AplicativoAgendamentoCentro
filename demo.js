@@ -7,7 +7,7 @@
   'use strict';
   if (!/[?&]demo=1\b/.test(location.search)) return;
 
-  const KEY = 'ij.demo.db';
+  const KEY = 'ij.demo.db.v2';
   const pad = n => String(n).padStart(2, '0');
   const br = d => `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
   const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -21,20 +21,38 @@
       ['NAIARA', 'Naiara Oliveira', '#8b5cf6', 'Operador'], ['GABRIELA', 'Sophia Martins', '#10b981', 'Operador'],
       ['THAIS', 'Thais Carvalho', '#06b6d4', 'Operador']
     ].map(([apelido, nome, cor, cargo]) => ({ apelido, nome, cor, cargo, telefone: '', nascimento: '', email: '', endereco: '', unidade: 'Centro' }));
-    const nomes = ['Larissa Souza', 'Pedro Henrique', 'Ana Clara Lima', 'Lucas Ferreira', 'Júlia Martins', 'Gabriel Alves', 'Beatriz Rocha', 'Matheus Costa', 'Sofia Ribeiro', 'Davi Gomes', 'Laura Pereira', 'Enzo Barbosa'];
+    const nomes = ['Larissa Souza', 'Pedro Henrique', 'Ana Clara Lima', 'Lucas Ferreira', 'Júlia Martins', 'Gabriel Alves', 'Beatriz Rocha', 'Matheus Costa', 'Sofia Ribeiro', 'Davi Gomes', 'Laura Pereira', 'Enzo Barbosa',
+      'Manuela Dias', 'Rafael Nunes', 'Isabela Cardoso', 'Miguel Teixeira', 'Valentina Melo', 'Arthur Moreira', 'Helena Castro', 'Bernardo Pinto', 'Alice Ramos', 'Heitor Azevedo', 'Lívia Correia', 'Theo Monteiro'];
     const resp = ['Renata', 'Carlos', 'Fernanda', 'Marcos', 'Patrícia', 'José', 'Cláudia', 'Roberto', 'Sandra', 'Paulo', 'Mônica', 'André'];
-    const st = ['CONFIRMADA', '', 'JÁ VEIO', 'NÃO ATENDEU', '', 'PUXADA', 'REAGENDAR', 'CANCELADA', 'MATRICULA', '', 'CONFIRMADA', ''];
-    const quem = ['ALANA', 'IGOR', 'NAIARA', 'GABRIELA', 'THAIS', 'IGOR'];
+    // Gerador previsível (sempre os mesmos dados)
+    let seedN = 7;
+    const rnd = () => { seedN = (seedN * 16807) % 2147483647; return (seedN - 1) / 2147483646; };
+    const pick = pairs => { let r = rnd(), acc = 0; for (const [v, w] of pairs) { acc += w; if (r <= acc) return v; } return pairs[pairs.length - 1][0]; };
+    const quem = ['ALANA', 'IGOR', 'NAIARA', 'GABRIELA', 'THAIS'];
+    const talento = { ALANA: 1.15, IGOR: 0.9, NAIARA: 1.3, GABRIELA: 1.0, THAIS: 0.75 }; // uns trazem mais visitas
     const ag = [];
     let row = 2;
-    for (let d = -6; d <= 1; d++) {
-      const n = d === 0 ? 12 : d === 1 ? 7 : 5 + ((d + 9) % 4);
+    for (let d = -35; d <= 1; d++) {
+      const dt = day(d);
+      if (dt.getDay() === 0) continue; // domingo
+      const n = d === 0 ? 14 : d === 1 ? 9 : 7 + Math.floor(rnd() * 7);
       for (let i = 0; i < n; i++) {
-        const k = (i + d + 12) % 12;
+        const op = d >= 0 ? quem[i % quem.length] : quem[Math.floor(rnd() * quem.length)]; // hoje/amanhã: todos têm agenda
+        const t = talento[op];
+        const hora = 9 + Math.floor(rnd() * 8);
+        let s;
+        if (d === 1) s = pick([['', .7], ['CONFIRMADA', .3]]);
+        else if (d === 0) s = pick([['CONFIRMADA', .34], ['', .2], ['JÁ VEIO', .16 * t], ['PUXADA', .08], ['REAGENDAR', .08], ['NÃO ATENDEU', .07], ['CANCELADA', .07]]);
+        else {
+          const veio = .36 * t * (hora >= 14 ? 1.15 : 0.9);
+          s = pick([['JÁ VEIO', veio], ['MATRICULA', .09 * t], ['REAGENDAR', .14], ['CANCELADA', .1], ['NÃO ATENDEU', .1], ['SI SEM INTERESSE', .05], ['CONFIRMADA', d >= -4 ? .12 : 0], ['', d >= -3 ? .06 : 0], ['DESCLASSIFICADA', .02], ['REAGENDAR', 1]]);
+        }
+        if (d === 0 && i < quem.length) s = 'CONFIRMADA'; // cada um com alguém para marcar presença
+        const k = Math.floor(rnd() * nomes.length);
         ag.push({
-          rowId: row++, sheetName: 'DEMO', data: br(day(d)), assistente: quem[(i + d + 6) % quem.length],
-          jovem: nomes[k], responsavel: resp[k], telefone_jovem: '', telefone_resp: '55319' + String(80000000 + k * 1111111).slice(0, 8),
-          local: 'Local: Centro', horario: `${pad(9 + (i % 8))}:${i % 2 ? '30' : '00'}`, situacao: d === 1 ? '' : st[(i + d + 12) % 12], codigo: 'DEMO' + row
+          rowId: row++, sheetName: 'DEMO', data: br(dt), assistente: op,
+          jovem: nomes[k], responsavel: resp[k % resp.length], telefone_jovem: '', telefone_resp: '55319' + String(80000000 + k * 1111111).slice(0, 8),
+          local: 'Local: Centro', horario: `${pad(hora)}:${rnd() < .5 ? '30' : '00'}`, situacao: s, codigo: 'DEMO' + row
         });
       }
     }

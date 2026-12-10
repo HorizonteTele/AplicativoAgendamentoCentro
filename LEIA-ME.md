@@ -83,12 +83,34 @@ No Apps Script, troque `EXIGIR_LOGIN: false` por `EXIGIR_LOGIN: true`, salve e f
 | Mudar a data para outro mês fazia o agendamento "sumir" | Ele vai para a aba do mês certo |
 | Confirmar exigia abrir a lista de status | Botão ✓ verde confirma com 1 toque na Agenda |
 | "Confirmados" na Gerência era só um número | Tocar nele mostra o ranking e a lista de quem converteu |
+| Ninguém sabia quem trouxe visitas | Botão **Já veio** na Agenda e ranking de visitas na Gerência |
 | Quem chegava novo precisava de alguém explicando | Tutorial opcional no botão **?** (e na tela de entrada) |
 
 - **Gerência (RAIANE e WELKER):** entra sempre com PIN. Em **Gerência → Equipe → 🔑**, cria ou remove o PIN de qualquer operador.
 - **Operador:** pode criar ou trocar o próprio PIN em **Painel → Trocar PIN**.
 - **PIN errado:** depois de 5 tentativas, o login fica bloqueado por 15 minutos.
 - **Duração do login:** 12 horas. Depois disso, é só entrar de novo.
+
+## 📊 Gerência (gerente e supervisor)
+
+Para RAIANE e WELKER, **Painel e Gerência viraram uma tela só**. Os operadores continuam com o Painel normal.
+
+| Parte | Para que serve |
+|---|---|
+| **Lista de presença** | Conferir com a lista física e marcar **✓ Veio** ou **Não veio** (Reagendar, Cancelada ou Sem interesse). Fica amarela quando há dias anteriores sem marcar (últimos 14 dias). |
+| **Funil** | Agendados → Confirmados → **Visitas** → Matrículas, com ▲▼ em relação ao período anterior. Tocar num cartão abre a lista e o ranking daquela etapa. |
+| **Situação** | Barra com os status. Tocar num status mostra quem está nele. |
+| **Ranking** | Comparar por Visitas, Confirmados, Agendados, Matrículas ou Comparecimento. Tocar num nome abre a **ficha do operador**. |
+| **Por dia** | Gráfico de agendados × visitas (com 7 ou 30 dias). Tocar num dia mostra só aquele dia. |
+| **Melhores horários** | Em quais horários e dias da semana mais gente comparece. |
+
+**Regras:**
+- **Visita** = status *Já veio* ou *Matrícula*, e conta para quem agendou.
+- O próprio operador marca **Já veio** na Agenda. A gestão pode corrigir qualquer um.
+- A gestão tem um **tour próprio**: botão **?** dentro da Gerência.
+- **Não precisa mudar nada no Apps Script.**
+
+---
 
 ## 🆘 Problemas comuns
 
